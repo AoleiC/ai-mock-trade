@@ -5,9 +5,9 @@
 // 组合状态 = 持仓快照 + 本轮已成交卖单的合成（不用开轮旧快照）
 // 买入落账 journal（buy，含止损计划 stop_loss_pct——卖链兜底执行该记录值）+ 核验否决落账（veto）
 import { assembleKit, batchKitSpec, finalSelectKitSpec, verifyKitSpec, finalKitSpec } from "./kit.ts";
-import { runJsonSession, runToolJsonSession } from "./llm.ts";
+import { runJsonSession, runToolJsonSession, sessionStageFields } from "./llm.ts";
 import { appendAttention, type StageRec } from "./trace.ts";
-import { buildFactsBlockSafe } from "./facts.ts";
+import { buildFactsBlockSafe, fetchTagSnapshots, renderTagSnapshot } from "./facts.ts";
 import { fetchAndEliminate, snakeBatch, renderPoolRows } from "./pool.ts";
 import { appendTranscript } from "./transcript.ts";
 import type { Candidate } from "../tools/pools.ts";
@@ -107,6 +107,11 @@ function verifyInstruction(): string {
 - 手册是唯一权威：逐字按手册条文判定，禁止凭常识发明阈值
 - **已持仓候选（数据块含"已持仓"行）按补足笔核验**：补足要件（强确认形态 + 全部硬条件）以随附买入手册分笔建仓节为准——强确认不成立 → veto 并注明"补足条件不成立"；pass 的 reason 必须写明强确认证据是什么
 - **题材阶段要件已在事实区给全**（板块当日涨停数与名次、风向标当日涨幅、前一交易日连榜、板块平均涨幅与主力）——请自行判定，不要以"要件缺位"为由把题材层判断推给下游；确有个股级证据缺口才用工具补
+- **全标签扫描（多题材股防片面——2026-11-23 银之杰教训：主观题材多元金融当帧 0 涨停净流出，核验却只字未提）**：每只候选的「全标签扫描」行给出其**全部题材标签**的当帧板块状态，逐标签判定：
+  ① 任一标签命中撤退方向 → veto（红线，无论其它标签多强）
+  ② 其余标签无论强弱**都不否决**——多题材股借最强合格方向的资格出手是合法路径；但 pass 的 reason **必须逐标签写清当帧状态**（至少覆盖：涨停数、主力资金正负），并明确注明本笔所借的合格方向
+  ③ 主观主力题材（up_reason 首要指向的标签）当帧弱势（0 涨停或主力净流出）时必须注记「XX 题材当帧拖后腿」——不否决、不降档，但不许隐去
+  ④ 只写单一方向、遗漏其他标签的 pass 视为契约违约（审计会对照「全标签扫描」行抽查）
 - 数据缺位（块内有 ⚠ 标注）→ 该条件跳过并在 reason 注明；接口整体失败 → verdict "error"
 - 宁 veto 不硬凑 pass；pass 仅代表个股资格，仓位与出手由终裁裁决
 - **metrics.price 必须填该股数据块中的最新价**（终裁限价的唯一基准）
@@ -114,9 +119,9 @@ function verifyInstruction(): string {
 
 ## 自主补数（可选，预喂为主）
 
-每只候选的分时 / 个股详情 / 日 K 三件套已预拉注入，心法 / 买入手册 / 核心层 / 当日战法册整册已随 kit 预载。仅当核验必需的证据缺位时，可用工具补数：\`sdk_call\` 调个股三件套与板块热度接口；\`read_file\` 仅限确需 kit 之外的其它手册时。轮次与墙钟有限，禁止漫游式取数。
+每只候选的分时 / 个股详情 / 日 K 三件套已预拉注入，全标签板块快照已预拉注入，心法 / 买入手册 / 核心层 / 当日战法册整册已随 kit 预载。仅当核验必需的证据缺位时，可用工具补数：\`sdk_call\` 调个股三件套与板块热度接口；\`read_file\` 仅限确需 kit 之外的其它手册时。轮次与墙钟有限，禁止漫游式取数。
 
-只输出一个 JSON：{"verdicts":[{"code":"...","verdict":"pass 或 veto 或 error","reason":"一句话关键依据（含关键数字与手册条文出处）","metrics":{"price":0},"stop_loss_pct":0}]}`;
+只输出一个 JSON：{"verdicts":[{"code":"...","verdict":"pass 或 veto 或 error","reason":"一句话关键依据（含关键数字与手册条文出处；全标签状态与所借资格方向必写）","metrics":{"price":0},"stop_loss_pct":0}]}`;
 }
 
 function finalRuleInstruction(): string {
@@ -148,11 +153,12 @@ function finalRuleInstruction(): string {
 - \`orders[].weight_pct\` = 该笔买入金额占账户总资产百分比；不得超过 caps 与账户仓位上限（盘面 position_limit）与**会话 1 声明的单笔降档封顶**（事实区给出，0 = 无降档）——代码会再逐笔钳制，超限部分会被砍量而非放大
 - \`orders[].limit_price\` 以核验 metrics.price 为基准小幅偏离即可（买入内部会小幅上浮提升撮合优先级）
 - \`orders[].stop_loss_pct\` = 该笔买入的止损计划——**直接采用核验结论中该股的声明值**（核验已按买入手册规则声明），不要自行改写；**填正数**（如核验声明 5 则填 5，表示 -5%；核验结论展示的"-N%"只是展示格式，输出字段不得带负号）；核验未声明时按心法与已读手册纪律给保守值
+- **方向归属不由你填写**（代码按候选 hot_categories ∩ 当帧合格方向自动计算，多标签全保留）；你的 reason 必须承接核验结论的全标签口径——写明本笔所借的合格方向与各标签当帧状态摘要，主观题材拖后腿的注记必须保留，禁止缩写为单一方向（2026-11-23 银之杰错标教训：落账方向与个股真实标签不符）
 - \`reason\` 末尾必须注明依据的手册与条文出处（如 心法红线节 / 核心层出手节奏）——事后审计的抓手
 - 无 pass 候选或按纪律不该出手 → 输出空 orders，且**必须**填 \`decline_note\`（一句话：核验通过了为何仍不出手——审计抓手，禁止静默放弃）
 - 有 orders 时 decline_note 可省略
 
-只输出一个 JSON：{"caps":{"single_pct":0,"direction_pct":0},"decline_note":"空 orders 时必填","orders":[{"code":"...","name":"...","direction":"板块方向","weight_pct":0,"limit_price":0,"stop_loss_pct":0,"reason":"...（依据：手册与条文出处）"}]}`;
+只输出一个 JSON：{"caps":{"single_pct":0,"direction_pct":0},"decline_note":"空 orders 时必填","orders":[{"code":"...","name":"...","weight_pct":0,"limit_price":0,"stop_loss_pct":0,"reason":"...（依据：手册与条文出处）"}]}`;
 }
 
 // ── 执行钳制（数值来源：会话声明 caps / 盘面 position_limit；缺任一 → 该轮不开仓） ──
@@ -175,10 +181,11 @@ export function isMarketOpenAt(timeHM: string): boolean {
   return (hm >= 570 && hm < 690) || (hm >= 780 && hm < 900); // 9:30~11:30 / 13:00~15:00
 }
 
-// 执行一笔买入：权重 → 数量（整手）→ 四重钳制（可用资金 / 账户仓位上限 / 单只红线 / 同方向红线）→ 现价偏离修正 → trading.buy
+// 执行一笔买入：权重 → 数量（整手）→ 五重钳制（可用资金 / 账户仓位上限 / 单只红线 / 同方向红线 / 单笔降档）→ 现价偏离修正 → trading.buy
 // 红线数值来源（§9：代码不持任何手册数字）：caps = 会话 5 从心法红线节选逐字声明的值；positionLimitPct = 盘面 LLM 值（会话 1 传递字段）
+//   方向归属（directions）由代码按「候选 hot_categories ∩ 当帧合格方向」计算（多标签全保留；交集为空时取全标签并留痕）——会话不再手填
 async function executeBuy(
-  order: { code: string; name: string; direction: string; weight_pct: number; limit_price: number; stop_loss_pct: number; reason: string },
+  order: { code: string; name: string; directions: string[]; weight_pct: number; limit_price: number; stop_loss_pct: number; reason: string },
   account: { total_amount: number; available_amount: number; market_value: number },
   holdingsInfo: Array<{ code: string; cats: string; remainingValue: number }>,
   spentThisRound: number,
@@ -219,12 +226,17 @@ async function executeBuy(
   clampByValue((account.total_amount * capSet.positionLimitPct) / 100 - account.market_value - spentThisRound, `仓位上限${capSet.positionLimitPct}%`);
   // 钳制 3/4 · 单只红线（会话声明 caps.single）：总资产×单只% − 该股现存市值（同代码本轮至多一笔，无需再减本轮）
   clampByValue((account.total_amount * capSet.single) / 100 - (holdingsInfo.find((h) => h.code === order.code)?.remainingValue ?? 0), `单只${capSet.single}%`);
-  // 钳制 4/4 · 同方向红线（会话声明 caps.direction）：总资产×方向% − 同方向持仓市值 − 本轮已买同方向
-  //   方向归属按持仓 hot_categories 包含本笔 direction 判定；direction 为空无法归属 → 跳过该钳制并留痕
-  if (order.direction) {
-    const sameDirectionValue =
-      holdingsInfo.filter((h) => h.cats.includes(order.direction)).reduce((a, h) => a + h.remainingValue, 0) + (boughtByDirection.get(order.direction) ?? 0);
-    clampByValue((account.total_amount * capSet.direction) / 100 - sameDirectionValue, `同方向${capSet.direction}%`);
+  // 钳制 4/5 · 同方向红线（会话声明 caps.direction）：总资产×方向% − 同方向持仓市值 − 本轮已买同方向
+  //   多标签逐标签独立累计（保守口径：一只挂机器人+PCB 的股在两个方向各占一次额度），取最紧标签钳制；
+  //   方向归属按持仓 hot_categories 包含标签判定；directions 为空无法归属 → 跳过该钳制并留痕
+  if (order.directions.length > 0) {
+    const allowances = order.directions.map((dir) => {
+      const sameDirectionValue =
+        holdingsInfo.filter((h) => h.cats.includes(dir)).reduce((a, h) => a + h.remainingValue, 0) + (boughtByDirection.get(dir) ?? 0);
+      return (account.total_amount * capSet.direction) / 100 - sameDirectionValue;
+    });
+    const tightest = allowances.indexOf(Math.min(...allowances));
+    clampByValue(allowances[tightest]!, `同方向${capSet.direction}%（最紧标签 ${order.directions[tightest]}）`);
   } else {
     notes.push("direction 缺失，同方向红线未钳制");
   }
@@ -252,7 +264,9 @@ async function executeBuy(
 
 // 买入落账：委托提交事实（status=pending，成交价量由机械层对账以服务端值升级——休市废单对账标 cancelled）
 // 止损计划随台账落（stop_loss_pct——卖链会话失败时的机械兜底执行该记录值）
-function recordBuyJournal(ctxTradeDate: string, timeHM: string, rec: BuyOrderRecord, direction: string, reason: string): void {
+//   direction = 全标签（逗号分隔、合格方向在前）——2026-11-23 银之杰教训：单标签错标导致同方向核算口径分叉
+function recordBuyJournal(ctxTradeDate: string, timeHM: string, rec: BuyOrderRecord, directions: string[], reason: string): void {
+  const direction = directions.join(",");
   journal.recordDecision(ctxTradeDate, "buy", rec.code, rec.name, direction || null, rec.price, rec.volume, `${reason}${rec.note ? `｜${rec.note}` : ""}`, timeHM, "pipeline", rec.stop_loss_pct, "pending");
   appendTranscript("journal", { action: "buy", code: rec.code, name: rec.name, direction, price: rec.price, volume: rec.volume, stop_loss_pct: rec.stop_loss_pct, status: "pending", reason: `${reason}${rec.note ? `｜${rec.note}` : ""}` });
 }
@@ -323,8 +337,8 @@ export async function runBuyChain(
         reason = `可用资金 ${Math.round(available)} 元低于 ${gateCfg.account_gate.min_available_yuan} 元下限，无开仓空间`;
       } else if (posPct > gateCfg.account_gate.max_position_pct) {
         reason = `实际仓位 ${posPct.toFixed(1)}% 超过 ${gateCfg.account_gate.max_position_pct}% 物理上限，无开仓空间`;
-      } else if (limitPct > 0 && totalAmount > 0 && marketValue >= (totalAmount * limitPct) / 100) {
-        reason = `仓位已达盘面上限 ${limitPct}%（持仓市值 ${Math.round(marketValue)} / 总资产 ${Math.round(totalAmount)}），无开仓空间`;
+      } else if (totalAmount > 0 && marketValue >= (totalAmount * limitPct) / 100) {
+        reason = `仓位已达上限 ${limitPct}%（持仓市值 ${Math.round(marketValue)} / 总资产 ${Math.round(totalAmount)}），无开仓空间${limitPct === 0 ? "（当日禁新开仓）" : ""}`;
       }
       if (reason) {
         const poolSkipped: StageRec = { id: "s3_pool", status: "skipped", reason: `${reason}——买链跳过`, wall_ms: Date.now() - startedAt };
@@ -426,8 +440,7 @@ export async function runBuyChain(
     llmSessions += 1;
     tokens += r.tokens;
     st.wall_ms = r.ms;
-    st.tokens = r.tokens;
-    st.cached_tokens = r.cachedTokens ?? 0;
+    Object.assign(st, sessionStageFields(r));
     if (!r.ok || !r.json) {
       st.status = "degraded";
       st.reason = `批初选失败（${r.error ?? "未知"}）——本批全部落选`;
@@ -494,7 +507,7 @@ export async function runBuyChain(
       });
       llmSessions += 1;
       tokens += r.tokens;
-      const st: StageRec = { id: "s3b_final", status: "ok", wall_ms: r.ms, tokens: r.tokens, cached_tokens: r.cachedTokens ?? 0 };
+      const st: StageRec = { id: "s3b_final", status: "ok", wall_ms: r.ms, ...sessionStageFields(r) };
       if (!r.ok || !r.json) {
         st.status = "degraded";
         st.reason = `终选失败（${r.error ?? "未知"}）——买链终止（宁可不买）`;
@@ -533,17 +546,32 @@ export async function runBuyChain(
       const [trend, info, dailyK] = await Promise.allSettled([
         market.getStockMinuteTrendline(s.code),
         market.getStockInfo(s.code),
-        market.getDailyKData(s.code, 10),
+        market.getDailyKData(s.code, 11),
       ]);
       return {
         s,
         trend: trend.status === "fulfilled" ? trend.value : null,
         info: info.status === "fulfilled" ? (info.value as Record<string, unknown>) : null,
-        dailyK: dailyK.status === "fulfilled" ? ((dailyK.value ?? []) as Array<Record<string, unknown>>).slice(-10) : null,
+        dailyK: dailyK.status === "fulfilled" ? ((dailyK.value ?? []) as Array<Record<string, unknown>>).slice(-11) : null,
         errors: [trend, info, dailyK].filter((x) => x.status === "rejected").length,
       };
     }),
   );
+  // 全标签快照预拉（2026-11-23 银之杰教训：多元金融"0 涨停/净流出 8360 万"的拖后腿数据从未到达核验）：
+  //   汇总终选候选全部题材标签，一次拉全量热度榜按名匹配，逐标签当帧状态注入核验块
+  const allTags = [
+    ...new Set(
+      prepull.flatMap((p) => (((p.info?.hot_categories ?? []) as unknown[]).map(String).filter(Boolean))),
+    ),
+  ];
+  const tagSnaps = await fetchTagSnapshots(allTags);
+  const buyDirSet = ((verdict.buy_directions ?? []) as unknown[]).map(String).filter(Boolean);
+  const tagOf = (t: string): string => {
+    const rendered = renderTagSnapshot(t, tagSnaps.snapshots.get(t), tagSnaps.fetchError);
+    if (retreats.some((r) => r === t || r.includes(t) || t.includes(r))) return `${rendered}｜⚠撤退方向（命中即否决）`;
+    if (buyDirSet.some((b) => b === t || b.includes(t) || t.includes(b))) return `${rendered}｜★当帧合格方向`;
+    return rendered;
+  };
   const verifyBlocks = prepull.map((p) => {
     const lines = [
       `【候选 ${p.s.code} ${String(p.info?.name ?? p.s.row.name)}】`,
@@ -552,8 +580,12 @@ export async function runBuyChain(
     const holdingMark = holdingMarks.get(p.s.code);
     if (holdingMark) lines.push(`- ⚠ 已持仓（${holdingMark}）——本候选为补足笔：按随附买入手册分笔建仓的补足要件核验，强确认不成立 → veto`);
     if (p.info !== null) lines.push(`- 个股详情：${JSON.stringify(Object.fromEntries(["name", "price", "zdf", "turn_z", "amount", "amount_main_str", "hot_categories", "up_reason"].map((k) => [k, p.info![k] ?? null])))}`);
+    // 全标签扫描：该候选全部题材标签的当帧板块状态（逐标签判定纪律见阶段指令；主观主力题材弱势必须注记）
+    const tags = ((p.info?.hot_categories ?? []) as unknown[]).map(String).filter(Boolean);
+    lines.push(`- 全标签扫描（逐标签判定：⚠撤退命中即否决；其余强弱不否决但必须写进 pass 理由）：${tags.length > 0 ? tags.map(tagOf).join("；") : "hot_categories 缺位"}`);
     if (p.trend !== null && p.trend !== undefined) lines.push(`- 分时（买入侧四信号判据）：${JSON.stringify(p.trend)}`);
-    if (p.dailyK !== null) lines.push(`- 日 K 近 10 日：${p.dailyK.map((r) => `${String(r.date ?? "").slice(5)} 收${r.close} ${r.zdf}% 换手${r.turnover ?? "-"} MA5 ${r.ma5 ?? "-"}`).join("；")}`);
+    // MA10 供趋势判据（§2.2 第 2 条 MA10 上移）、zdt 供衰竭画像第 5 条跌停史（近 10 个已收盘交易日）
+    if (p.dailyK !== null) lines.push(`- 日 K 近 11 日（今日实时线 + 10 根已收盘）：${p.dailyK.map((r) => `${String(r.date ?? "").slice(5)} 收${r.close} ${r.zdf}% 换手${r.turnover ?? "-"} MA5 ${r.ma5 ?? "-"} MA10 ${r.ma10 ?? "-"} 涨跌停${r.zdt_flag ?? "-"}/${r.zdt_type ?? "-"}`).join("；")}`);
     if (p.errors > 0) lines.push(`- ⚠ 有 ${p.errors} 项数据拉取失败（对应条件按缺位跳过并注明）`);
     return lines.join("\n");
   });
@@ -579,7 +611,7 @@ export async function runBuyChain(
     });
     llmSessions += 1;
     tokens += r.tokens;
-    const st: StageRec = { id: "s4_verify", status: "ok", wall_ms: r.ms, tokens: r.tokens, cached_tokens: r.cachedTokens ?? 0 };
+    const st: StageRec = { id: "s4_verify", status: "ok", wall_ms: r.ms, ...sessionStageFields(r) };
     if (!r.ok || !r.json) {
       st.status = "degraded";
       st.reason = `核验失败（${r.error ?? "未知"}）——全部按 error 处理，不开仓`;
@@ -707,7 +739,7 @@ export async function runBuyChain(
     });
     llmSessions += 1;
     tokens += r.tokens;
-    const st: StageRec = { id: "s5_execute", status: "ok", wall_ms: r.ms, tokens: r.tokens, cached_tokens: r.cachedTokens ?? 0 };
+    const st: StageRec = { id: "s5_execute", status: "ok", wall_ms: r.ms, ...sessionStageFields(r) };
     if (!r.ok || !r.json) {
       st.status = "degraded";
       st.reason = `终裁失败（${r.error ?? "未知"}）——不开仓`;
@@ -738,7 +770,7 @@ export async function runBuyChain(
     const caps = capsFromSession(r.json);
     if (caps === null || !(positionLimitPct > 0) || sizeCapPct === null) {
       st.status = "degraded";
-      st.reason = `caps 声明缺失/非法（${JSON.stringify(r.json.caps ?? null)}）或仓位上限缺位（${positionLimitPct}）或单笔降档声明非法（${String(verdict.size_cap_pct)}）——fail-closed 不开仓`;
+      st.reason = `caps 声明缺失/非法（${JSON.stringify(r.json.caps ?? null)}）或仓位上限为 0（禁开仓）/缺位（${positionLimitPct}）或单笔降档声明非法（${String(verdict.size_cap_pct)}）——fail-closed 不开仓`;
       extraStages.push(st);
       log("buy", `终裁 caps 缺失，本轮放弃下单（fail-closed）`);
       markOrdered();
@@ -748,12 +780,24 @@ export async function runBuyChain(
     let spentThisRound = 0;
     const boughtByDirection = new Map<string, number>();
     const capSet = { single: caps.single, direction: caps.direction, positionLimitPct, sizeCapPct: sizeCapPct ?? 0 };
+    // 方向归属的代码判定源：当帧合格方向（会话 1 裁决、已过并集校验）与候选 hot_categories（s4 预拉）
+    const buyDirList = ((verdict.buy_directions ?? []) as unknown[]).map(String).filter(Boolean);
+    const directionsByCode = new Map<string, string[]>();
     for (const o of raw) {
       const code = String(o.code);
+      // 方向归属代码化：候选 hot_categories ∩ 当帧合格方向（模糊匹配，与事实块命名容差一致）；交集为空 → 全标签归属并留痕
+      const info = prepull.find((p) => p.s.code === code)?.info;
+      const tags = (((info?.hot_categories ?? []) as unknown[]).map(String).filter(Boolean));
+      const qualified = tags.filter((t) => buyDirList.some((b) => b === t || b.includes(t) || t.includes(b)));
+      const directions = qualified.length > 0 ? qualified : tags;
+      directionsByCode.set(code, directions);
+      if (tags.length > 0 && qualified.length === 0) {
+        log("buy", `${code} 方向归属：hot_categories(${tags.join("/")}) 与合格方向(${buyDirList.join("/") || "无"}) 无交集——按全标签归属`);
+      }
       // 止损计划以核验声明值为权威（核验时买入手册整册在场）；终裁值仅在核验缺位时兜底
       const verifySl = verdicts.find((v) => v.code === code)?.stopLoss ?? null;
       const rec = await executeBuy(
-        { code, name: nameByCode.get(code) ?? String(o.name ?? ""), direction: String(o.direction ?? ""), weight_pct: Number(o.weight_pct) || 0, limit_price: Number(o.limit_price) || 0, stop_loss_pct: verifySl ?? (Number.isFinite(Number(o.stop_loss_pct)) ? Number(o.stop_loss_pct) : 0), reason: String(o.reason ?? "") },
+        { code, name: nameByCode.get(code) ?? String(o.name ?? ""), directions, weight_pct: Number(o.weight_pct) || 0, limit_price: Number(o.limit_price) || 0, stop_loss_pct: verifySl ?? (Number.isFinite(Number(o.stop_loss_pct)) ? Number(o.stop_loss_pct) : 0), reason: String(o.reason ?? "") },
         account,
         holdingsInfo,
         spentThisRound,
@@ -765,7 +809,7 @@ export async function runBuyChain(
       );
       if (rec.status === "submitted") {
         spentThisRound += rec.volume * rec.price;
-        boughtByDirection.set(String(o.direction ?? ""), (boughtByDirection.get(String(o.direction ?? "")) ?? 0) + rec.volume * rec.price);
+        for (const d of directions) boughtByDirection.set(d, (boughtByDirection.get(d) ?? 0) + rec.volume * rec.price);
       }
       orders.push(rec);
     }
@@ -778,7 +822,8 @@ export async function runBuyChain(
     // 买入落账（noTrade 不下单也不落账；成交价量以委托值记，机械层对账兜底）
     if (!noTrade) {
       for (const o of orders.filter((x) => x.status === "submitted")) {
-        recordBuyJournal(ctx.trade_date, ctx.current_time.slice(0, 5), o, String((raw.find((x) => String(x.code) === o.code) ?? {}).direction ?? ""), String((raw.find((x) => String(x.code) === o.code) ?? {}).reason ?? ""));
+        const src = raw.find((x) => String(x.code) === o.code) ?? {};
+        recordBuyJournal(ctx.trade_date, ctx.current_time.slice(0, 5), o, directionsByCode.get(o.code) ?? [], String(src.reason ?? ""));
       }
     }
   }

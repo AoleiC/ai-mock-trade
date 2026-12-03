@@ -169,7 +169,7 @@ mock/cli.ts market.get_batch_stock_zdf --codes 300083,300750,002415
 | `get_large_cap_stocks()` | 大市值高涨幅（涨/跌各 20） | — |
 | `get_main_outflow_top()` | 主力净流出前 20 | — |
 | `get_main_inflow_top()` | 主力净流入前 20 | — |
-| `get_hourly_hot_top(sort_by="rank")` | 小时热度榜前 30 | — |
+| `get_hourly_hot_top(sort_by="rank")` | 小时热度榜前 50 | — |
 | `get_consecutive_board_ladder(end_date=None)` | 近四日连板天梯 | — |
 | `get_hot_spot_rotation(days=5, top_n=9)` | 热点轮动（客户端组合 daily_stats 组装） | — |
 | `get_lianban_stocks(date=None, limit=200)` | 连板股列表 | — |
@@ -256,7 +256,7 @@ mock/cli.ts market.nl_pick "【AI】，非ST，多头排列，按涨跌幅排序
 mock/cli.ts market.nl_pick "【算力】【光模块】，创业板"
 ```
 
-> 概念关键词用 `【】` 全角方括号包裹，**本地正则提取不经 LLM**，在主题 / 热点 / 今日炒什么 三个维度合并 LIKE 搜索；多个 `【】` 之间为 AND 关系。限流、DSL 原语与错误信封 code → 见 skills/mock/market.ts `nlPick` docstring。
+> 概念关键词用 `【】` 全角方括号包裹，**本地正则提取不经 LLM**，在主题 / 热点 / 今天炒什么 三个维度合并 LIKE 搜索；多个 `【】` 之间为 AND 关系。限流、DSL 原语与错误信封 code → 见 skills/mock/market.ts `nlPick` docstring。
 
 ---
 

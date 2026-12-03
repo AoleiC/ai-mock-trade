@@ -9,7 +9,7 @@ export async function getSummary(): Promise<Record<string, unknown>> {
   return (await apiGet("/api/web/summary")) as Record<string, unknown>;
 }
 
-// 获取今日涨停时间轴（code/name/zdt_time/zdt_type/theme 等）
+// 获取今日涨停时间轴（code/name/zdt_time/zdt_type/reason 等；题材信息统一走 reason 字段）
 export async function getZtTimeline(): Promise<Record<string, unknown>> {
   return (await apiGet("/api/web/zt_timeline")) as Record<string, unknown>;
 }
@@ -205,7 +205,7 @@ export async function getStrategyTrendStocks(strategyId: number, mode = "", limi
   })) as Record<string, unknown>;
 }
 
-// 获取小时热度榜前 30 的个股（sort_by：rank/zdf/main_amount）
+// 获取小时热度榜前 50 的个股（1 & 24 小时榜各前 50 去重合并；sort_by：rank/zdf/main_amount）
 export async function getHourlyHotTop(sortBy = "rank", sortDir = "desc"): Promise<Record<string, unknown>> {
   return (await apiGet("/api/web/hourly_hot_top", { sort_by: sortBy, sort_dir: sortDir })) as Record<string, unknown>;
 }

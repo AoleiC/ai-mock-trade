@@ -4,14 +4,14 @@
 //   无台账记录（旧持仓/漏记）→ 只 hold 并如实记录，与 classic 同水平）
 //   卖出只落 trace（journal 台账仅记买入 buy / 否决 veto——skill 契约，卖出成交由当日委托清单与持仓快照对账）
 import { assembleKit, sellKitSpec } from "./kit.ts";
-import { runToolJsonSession } from "./llm.ts";
+import { runToolJsonSession, sessionStageFields } from "./llm.ts";
 import { isMarketOpenAt } from "./buy.ts";
 import { appendAttention, type StageRec } from "./trace.ts";
 import { log, brief } from "../log.ts";
 import { lookupPositionOrigin, lookupBuyRecord } from "../../watch-context.ts";
 import { appendTranscript } from "./transcript.ts";
 import { makeReadFileTool } from "../tools/fs.ts";
-import { buildFactsBlockSafe } from "./facts.ts";
+import { buildFactsBlockSafe, fetchTagSnapshots, renderTagSnapshot } from "./facts.ts";
 import * as market from "../../../skills/mock/market.ts";
 import * as trading from "../../../skills/mock/trading.ts";
 
@@ -180,9 +180,9 @@ function renderHoldingBlock(h: HoldingBlock, idx: number): string {
   }
   if (h.dailyK !== null) {
     const rows = h.dailyK
-      .map((r) => `${String(r.date ?? "").slice(5)} 收${r.close} ${r.zdf}% 换手${r.turnover ?? "-"} MA5 ${r.ma5 ?? "-"}`)
+      .map((r) => `${String(r.date ?? "").slice(5)} 收${r.close} ${r.zdf}% 换手${r.turnover ?? "-"} MA5 ${r.ma5 ?? "-"} MA10 ${r.ma10 ?? "-"}`)
       .join("；");
-    lines.push(`- 日 K 近 10 日（日期 收盘 涨跌 换手 MA5）：${rows}`);
+    lines.push(`- 日 K 近 10 日（日期 收盘 涨跌 换手 MA5 MA10）：${rows}`);
   }
   if (h.fetchErrors.length > 0) {
     lines.push(`- ⚠ 数据缺项（对应条件按缺位纪律跳过并注明）：${h.fetchErrors.join("；")}`);
@@ -200,8 +200,14 @@ function sellInstruction(): string {
 
 1. **读册（一次性，最先做）**：按上方固定知识指引 read_file memory/dynamic-strategy.md，读取止盈止损三层与加速止盈四信号的数值与细则——这是判定的唯一数值权威
 2. **政策核对**：若「持仓政策」中有该股的政策（如环境分层减仓豁免），先用分时 / 日 K 数据核对政策条件（如加速止盈四信号是否成立、止损是否触发）——豁免条件成立 → 按政策处理（如豁免首笔逢高减仓）；不成立 → 按正常纪律走
-3. **三层纪律**：环境层（盘面恶化 / 方向走弱 → 环境分层减仓）→ 方向层（持仓板块归属命中当日撤退方向 → 减仓 / 清仓，撤退是红线）→ 个股层（止损止盈阈值 + 加速止盈四信号）
+3. **三层纪律**：环境层（盘面恶化 / 方向走弱 → 环境分层减仓）→ 方向层（持仓**全部题材标签**逐一核对当日撤退方向——数据块「板块归属与资金」给出全标签，命中任一撤退标签 → 减仓 / 清仓，撤退是红线；「持仓标签当帧状态」给出各标签涨停与主力实况，标签涨停消散或主力转为净流出纳入方向走弱评估——**不只看买入时记录的方向**，多题材股任一标签熄火都是卖出评估输入）→ 个股层（止损止盈阈值 + 加速止盈四信号）
 4. 数据缺项的持仓：跳过依赖缺失数据的条件，在 reason 注明缺了什么，其余条件照常判定
+
+**卖出依据红线（reason 只许引用合法触发，违者即臆造判据）**：
+
+- 合法触发仅限：撤退方向命中（题材标签对照当帧撤退名单）/ 环境分层（节点与情绪恶化按手册触发矩阵）/ 止损止盈阈值 / 加速止盈四信号 / 时间止损 / 政策核对结论
+- **禁止**把「方向不在当帧进攻名单」「方向由活跃转为观察」「可买方向不含该股」当卖出依据——进攻 / 观察名单是盘面描述举例非门槛，观察方向不触发减仓；方向层唯一硬触发是撤退名单命中
+- 个股板块 / 概念归属**只认数据块「板块归属与资金」的题材标签**——reason 中出现的方向归属必须能在该股标签清单中指认，禁止按股名或代码臆测概念
 
 ## 输出契约
 
@@ -359,6 +365,16 @@ export async function runSellStage(
   );
   // 板块热度事实由当日裁决事实块统一提供（下方注入），此处不再单独拉取
 
+  // 持仓全标签当帧状态（2026-11-23 明阳电路教训：买入理由只盯单一方向，PCB/情绪炒作退潮成监控盲区）：
+  //   一次拉全量热度榜，逐持仓逐标签给出涨停/主力实况——任一标签走弱都是减仓评估输入，不只看买入时的方向
+  const holdingTags = [...new Set(holdings.flatMap((h) => ((h.info?.hot_categories ?? []) as unknown[]).map(String).filter(Boolean)))];
+  const tagSnaps = await fetchTagSnapshots(holdingTags);
+  const holdingTagLines = holdings.map((h) => {
+    const name = String(h.pos.stock_name ?? h.pos.stock_code ?? "");
+    const tags = ((h.info?.hot_categories ?? []) as unknown[]).map(String).filter(Boolean);
+    return `- ${name}：${tags.map((t) => renderTagSnapshot(t, tagSnaps.snapshots.get(t), tagSnaps.fetchError)).join("；") || "hot_categories 缺位"}`;
+  });
+
   // 当日裁决事实（与买链同一份：状态机 / 盘面当帧 / 板块量化要件 / 会话 1 裁决声明）——卖链的环境层判断同样需要完整事实
   const factsBlock = await buildFactsBlockSafe(ctx, verdict);
   const userMessage = [
@@ -367,6 +383,9 @@ export async function runSellStage(
     `【持仓政策（会话 1 前置的政策 + 生效条件——你拿数据核对条件，成立与否由你判决）】`,
     JSON.stringify(verdict.holding_policies ?? []),
     ...renderTodayOrders(opts.ordersToday ?? []),
+    ...(holdingTagLines.length > 0
+      ? ["", "【持仓标签当帧状态（全标签监控——持仓的全部题材标签逐一核对，任一标签命中撤退或明显走弱都纳入减仓评估，不只看买入时的方向）】", ...holdingTagLines]
+      : []),
     "",
     "【可卖持仓数据块（固定模板，逐只判定）】",
     ...holdings.map((h, i) => renderHoldingBlock(h, i + 1)),
@@ -395,8 +414,7 @@ export async function runSellStage(
     tools: [makeReadFileTool(projectRoot, "watch", ctx.trade_date)],
     maxTurns: 4,
   });
-  const tokens = result.tokens;
-  const baseStage: StageRec = { id: "s2_sell", status: "ok", wall_ms: Date.now() - startedAt, tokens, cached_tokens: result.cachedTokens ?? 0 };
+  const baseStage: StageRec = { id: "s2_sell", status: "ok", wall_ms: Date.now() - startedAt, ...sessionStageFields(result) };
   if (kit.misses.length > 0) baseStage.kit_misses = kit.misses;
 
   // 解析失败 → 默认 hold + 编译止损线机械兜底（§7）

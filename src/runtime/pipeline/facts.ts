@@ -16,6 +16,8 @@ const HOT_SHOW = 10;
 const PREV_HOT_LIMIT = 10;
 // 风向标兜底取几只（盘面未给 key_stocks 时按板块成分股当日涨幅补）
 const KEY_STOCK_FALLBACK = 5;
+// 全标签快照拉取条数（按涨停数降序取全量榜——0 涨停的弱势标签也常在百名内，覆盖不到的按榜外缺位处理）
+const TAG_SNAPSHOT_LIMIT = 150;
 
 // 板块热度行（当日）
 interface HotRow {
@@ -54,6 +56,7 @@ interface MarketFacts {
   overview: string;
   advice: string;
   attackSectors: Array<{ sector: string; todayZt: number; inflow: string; keyStocks: Array<{ name: string; code: string; zdf: number }> }>;
+  attackDirections: string[];
   attackStocks: Array<{ direction: string; name: string; code: string; zdf: number }>;
   retreatSectors: string[];
   error?: string;
@@ -68,6 +71,7 @@ async function fetchMarketFacts(): Promise<MarketFacts> {
     overview: "",
     advice: "",
     attackSectors: [],
+    attackDirections: [],
     attackStocks: [],
     retreatSectors: [],
   };
@@ -97,6 +101,7 @@ async function fetchMarketFacts(): Promise<MarketFacts> {
           zdf: Number(k.zdf ?? 0),
         })),
       })),
+      attackDirections: dirs.map((d) => String(d.direction ?? "")).filter(Boolean),
       attackStocks: dirs.flatMap((d) =>
         ((d.stocks ?? []) as Array<Record<string, unknown>>).map((st) => ({
           direction: String(d.direction ?? ""),
@@ -155,6 +160,49 @@ function matchHot<T extends { name: string }>(name: string, rows: T[]): { row: T
   const partial = rows.findIndex((r) => r.name.includes(name) || name.includes(r.name));
   if (partial >= 0) return { row: rows[partial], rank: partial + 1 };
   return { row: undefined, rank: -1 };
+}
+
+// 标签当帧快照（全标签扫描的数据源：2026-11-23 银之杰教训——多元金融拖后腿的数据从未到达核验/终审，判定无从谈起）
+export interface TagSnapshot {
+  name: string; // 命中的板块名（可能与标签名有前后缀差异）
+  rank: number; // 当日热度榜（按涨停数降序）名次
+  zt: number; // 涨停数
+  avgZdf: number; // 核心股平均涨幅 %
+  mainInflow: string; // 主力净流入（服务端格式化串）
+}
+
+// 批量取标签快照：一次拉全量热度榜按名匹配（买链 s4 预拉与卖链持仓标签监控共用；每轮至多一次请求）
+//   值语义：TagSnapshot = 榜内命中；null = 榜外（数据在但涨停数未进前 TAG_SNAPSHOT_LIMIT）；fetchError 非空 = 整体拉取失败（全部按缺位）
+export async function fetchTagSnapshots(tags: string[]): Promise<{ snapshots: Map<string, TagSnapshot | null>; fetchError?: string }> {
+  const unique = [...new Set(tags.map((t) => t.trim()).filter(Boolean))];
+  const out = new Map<string, TagSnapshot | null>();
+  if (unique.length === 0) return { snapshots: out };
+  try {
+    const env = (await market.getHotSpotList("zt_count", "desc", TAG_SNAPSHOT_LIMIT)) as Record<string, unknown>;
+    if (env.code !== 200) return { snapshots: out, fetchError: `热度榜拉取失败（code=${String(env.code)}）` };
+    const rows = ((env.data ?? []) as Array<Record<string, unknown>>).map((r, i) => ({
+      name: String(r.name ?? ""),
+      rank: i + 1,
+      zt: Number(r.zt_count ?? 0),
+      avgZdf: Number(r.avg_zdf ?? 0),
+      mainInflow: String(r.main_inflow ?? "-"),
+    }));
+    for (const t of unique) {
+      const m = matchHot(t, rows);
+      out.set(t, m.row ?? null);
+    }
+    return { snapshots: out };
+  } catch (e) {
+    return { snapshots: out, fetchError: `热度榜拉取异常：${e instanceof Error ? e.message : String(e)}` };
+  }
+}
+
+// 标签快照渲染成一行（缺位语义显式化，不许静默消失）
+export function renderTagSnapshot(tag: string, snap: TagSnapshot | null | undefined, fetchError?: string): string {
+  if (fetchError) return `${tag}（快照缺位：${fetchError}）`;
+  if (snap === undefined) return `${tag}（快照缺位）`;
+  if (snap === null) return `${tag}（热度榜${TAG_SNAPSHOT_LIMIT}名外——涨停数未进榜）`;
+  return `${tag}（涨停${snap.zt}只｜平均${snap.avgZdf}%｜主力${snap.mainInflow}｜榜内第${snap.rank}）`;
 }
 
 // 风向标兜底：盘面分析未给该方向 key_stocks 时，按板块成分股当日涨幅取前几只（只取涨幅与代码，不带分时序列）
@@ -232,11 +280,25 @@ export async function buildFactsBlock(ctx: { trade_date: string; current_time: s
     }),
   );
 
+  // 活跃方向并集（代码机械计算——2026-11-23 教训：s1 会话口算并集逐帧摇摆，14:45 只放机器人、14:50 才补上 PCB）
+  const unionOrder: string[] = [];
+  for (const d of marketFacts.attackDirections) if (!unionOrder.includes(d)) unionOrder.push(d);
+  for (const s of marketFacts.attackSectors.map((s) => s.sector)) if (s && !unionOrder.includes(s)) unionOrder.push(s);
+  const unionLines = unionOrder.map((d) => {
+    const inDirs = marketFacts.attackDirections.some((a) => a === d || a.includes(d) || d.includes(a));
+    const inSectors = marketFacts.attackSectors.some((s) => s.sector === d || s.sector.includes(d) || d.includes(s.sector));
+    const src = inDirs && inSectors ? "双源" : inDirs ? "盘面进攻方向" : "题材分析进攻板块";
+    return `  ▸ ${d}（${src}）`;
+  });
+
   const lines = [
     "【当日裁决事实（代码直查的客观事实 + 会话 1 的裁决声明；各层拿到的都是这一份，缺位已标注，不要用「缺位」当否决理由）】",
     "",
     "■ 市场节点（云端唯一权威，market.read_market_node 输出）",
     ...nodeLines,
+    "",
+    "■ 活跃方向并集（代码计算：盘面进攻方向 ∪ 题材分析进攻板块——当日可买方向必须从此清单选取；并集外方向仅在当日涨停数居全市场前三且≥2只的直查证据成立时引入，且须在裁决理由写明）",
+    ...(unionLines.length > 0 ? unionLines : ["  （缺位——盘面分析与题材维度均未给出进攻方向）"]),
     "",
     "■ 盘面当帧（服务端分析的事实字段）",
     `- 大盘温度：${marketFacts.temperature}${marketFacts.error ? `｜${marketFacts.error}` : ""}`,

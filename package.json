@@ -13,7 +13,9 @@
     "tool": "node src/tool.ts",
     "// dryrun": "演练模式：LLM 全链真实运行（判定/持仓分析/选股/总结），但零交易、零上报、不归档、不落账；强制绕过开仓闸与买入时间窗以便观察选股效果。区别于 --dry（零 LLM 纯机械干跑）。真实盯盘/复盘由 npm start 守护进程按交易时段自动执行",
     "watch:dryrun": "node src/scheduler.ts --once watch --rehearse --force-round",
-    "review:dryrun": "node src/scheduler.ts --once review --rehearse --force-round"
+    "review:dryrun": "node src/scheduler.ts --once review --rehearse --force-round",
+    "// watch-stats": "盯盘运行数据统计：当日 token/耗时/超时降级/阶段明细/选股漏斗/空转归因/成交，只统计不分析",
+    "watch-stats": "node scripts/watch-stats.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.5.0",

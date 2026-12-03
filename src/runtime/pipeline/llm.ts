@@ -24,7 +24,22 @@ export interface SessionResult {
   ms: number;
   retried: boolean; // 是否发生过一次格式重试
   repaired?: boolean; // 是否经确定性结构修复采用（缺闭合大括号模式，见 repairJson）
+  inputChars?: number; // userMessage 输入字符数（留痕用——统计脚本直读 trace，不翻日志）
   error?: string; // 失败原因
+}
+
+// 阶段留痕公共字段：从会话结果统一提取 token 双口径 / 输入字符 / 重试 / 结构修复 / 工具调用
+// 调用点 spread 进 StageRec（trace 落盘），统计侧零正则直读
+export function sessionStageFields(r: SessionResult): Record<string, unknown> {
+  const toolCalls = (r as { toolCalls?: number }).toolCalls ?? 0;
+  return {
+    tokens: r.tokens,
+    cached_tokens: r.cachedTokens ?? 0,
+    input_chars: r.inputChars ?? 0,
+    ...(r.retried ? { retried: true } : {}),
+    ...(r.repaired ? { json_repaired: true } : {}),
+    ...(toolCalls > 0 ? { tool_calls: toolCalls } : {}),
+  };
 }
 
 // 创建无工具单轮会话（noTools:"all" 且不注册任何自定义工具 = 模型零工具面，纯文本进 / 文本出）
@@ -200,6 +215,7 @@ async function runSession(opts: {
     result = second;
   }
   // 完成留痕一行（tokens 双口径：cached = 供应商上报的缓存命中（cacheRead），恒 0 说明供应商未上报或未启用缓存）
+  result.inputChars = opts.userMessage.length;
   log("llm", `${opts.stageId} LLM 完成: ok=${result.ok}, tokens=${result.tokens}, cached=${result.cachedTokens ?? 0}, ${result.ms}ms`);
   // 全量留痕：完整收发原文（含过载重试标记）——人工审计
   appendTranscript("llm", {
@@ -368,6 +384,7 @@ async function runToolSession(opts: {
     result = second;
   }
   // 完成留痕一行（tokens 双口径：cached = 供应商上报的缓存命中（cacheRead），恒 0 说明供应商未上报或未启用缓存）
+  result.inputChars = opts.userMessage.length;
   log("llm", `${opts.stageId} LLM 完成: ok=${result.ok}, tokens=${result.tokens}, cached=${result.cachedTokens ?? 0}, ${result.ms}ms, tool_calls=${result.toolCalls}`);
   appendTranscript("llm", {
     stage: opts.stageId,

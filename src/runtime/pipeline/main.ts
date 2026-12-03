@@ -124,6 +124,17 @@ function buildFacts(opts: {
     .filter(([, v]) => v === true)
     .map(([k]) => k);
   const trunc = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
+  // 代码→名称配对（持仓快照为权威源）：决策 / 委托行一律代码+名称同显——总结会话无工具，行内不同显配对就会自行猜配导致张冠李戴
+  const nameByCode = new Map<string, string>();
+  for (const p of positions) {
+    const c = String(p.stock_code ?? "");
+    const n = String(p.stock_name ?? "");
+    if (c && n) nameByCode.set(c, n);
+  }
+  const codeName = (code: string, fallbackName?: string): string => {
+    const name = (fallbackName && fallbackName !== "undefined" ? fallbackName : nameByCode.get(code)) || "";
+    return name ? `${code} ${name}` : code;
+  };
   const lines: string[] = [
     "## 盘面核心（盘面分析快照）",
     `- 大盘温度标签：${marketSrc?.temperatureLabel || "缺位"}｜短线情绪：${marketSrc?.sentimentLabel ?? "该字段为空"}｜情绪资金对齐：${marketSrc?.alignment ?? "该字段为空"}｜当日仓位上限：${marketSrc ? `${marketSrc.positionLimit}%` : "缺位"}｜分析帧时点：${marketSrc?.analyzeTime || "缺位"}`,
@@ -145,11 +156,11 @@ function buildFacts(opts: {
     `- 在途委托（未完成）：${pendingOrders.length > 0 ? pendingOrders.map((o) => `${o.side === "buy" ? "买" : "卖"} ${o.name || o.code} ${o.volume}股@${o.price}`).join("；") : "无"}`,
     "## 卖链判定（会话 2 决策与执行结果）",
     ...(sellDecisions.length > 0
-      ? sellDecisions.map((d) => `- ${d.code} ${d.action}（${d.trigger}）：${trunc(d.reason, 160)}`)
+      ? sellDecisions.map((d) => `- ${codeName(d.code)} ${d.action}（${d.trigger}）：${trunc(d.reason, 160)}`)
       : ["- 本轮无卖出决策（无可卖持仓或卖链未执行）"]),
-    ...(sellOrders.length > 0 ? sellOrders.map((o) => `- 委托 ${o.code} ${o.volume}股@${o.price} → ${o.status}${o.note ? `（${o.note}）` : ""}`) : []),
+    ...(sellOrders.length > 0 ? sellOrders.map((o) => `- 委托 ${codeName(o.code, o.name)} ${o.volume}股@${o.price} → ${o.status}${o.note ? `（${o.note}）` : ""}`) : []),
     ...(buyBudget ? [`- 当日购买预算：${buyBudget.orders} 笔（权重 ${buyBudget.weights.join("%/") || "-"}%）`] : []),
-    ...(buyOrders.length > 0 ? buyOrders.map((o) => `- 买入委托 ${o.code} ${o.volume}股@${o.price}（权重 ${o.weight_pct}%）→ ${o.status}${o.note ? `（${o.note}）` : ""}`) : ["- 本轮无买入委托（禁开仓 / 无 pass 候选 / 未实施）"]),
+    ...(buyOrders.length > 0 ? buyOrders.map((o) => `- 买入委托 ${codeName(o.code, o.name)} ${o.volume}股@${o.price}（权重 ${o.weight_pct}%）→ ${o.status}${o.note ? `（${o.note}）` : ""}`) : ["- 本轮无买入委托（禁开仓 / 无 pass 候选 / 未实施）"]),
     "## 选股过程（池漏斗 / 终选与核验名单 / 各段耗时——候选分析必须覆盖）",
     ...(buyProcess.length > 0 ? buyProcess : ["- 未运行"]),
     "## 本轮阶段流水（各阶段结论 / 跳过与降级原因）",
@@ -316,12 +327,15 @@ async function main(): Promise<void> {
   warnKitMisses(s1.stage);
   const verdict = s1.verdict;
 
-  // ── 会话 2 · 卖出纪律（§2：可卖量全 0 → 跳过；固定模板备料 + 政策核对 + 代码钳制执行）
+  // ── 会话 2 · 卖出纪律（§2：可卖量全 0 → 跳过；判定会话失败 → 跳过；固定模板备料 + 政策核对 + 代码钳制执行）
   let sellResult: Awaited<ReturnType<typeof runSellStage>> | null = null;
   if (!positionsOk) {
     trace.addStage({ id: "s2_sell", status: "degraded", reason: "持仓快照拉取失败，卖链无法判定" });
   } else if (sellable.length === 0) {
     trace.addStage({ id: "s2_sell", status: "skipped", reason: positions.length === 0 ? "no_holdings" : "no_sellable_holdings" });
+  } else if (!dry && s1.stage.status === "degraded") {
+    // 判定会话失败 → 卖链同样不启动（兜底结论的持仓政策清单为空，拿空政策卖等于乱卖）；本轮不买不卖，等下一轮重新判定
+    trace.addStage({ id: "s2_sell", status: "skipped", reason: `判定会话失败，本轮不买不卖等下一轮（${s1.stage.reason ?? "未知"}）` });
   } else {
     sellResult = await runSellStage(projectRoot, ctx, verdict, positions, {
       dry,
@@ -399,14 +413,16 @@ async function main(): Promise<void> {
     if (o.status === "submitted") ops.push(`买入${o.name || o.code} ${o.volume}股`);
     else if (o.status === "failed") ops.push(`买入${o.name || o.code}失败`);
   }
+  // 仓位上限 = 当日执行上限（会话 1 按用户手册裁决的声明值，买链钳制用的就是它；0 = 禁开仓的合法声明），缺位 / 非法才退回盘面建议值
+  const declaredLimit = Number(gate.position_limit);
+  const declaredLimitOk = gate.position_limit !== undefined && Number.isFinite(declaredLimit) && declaredLimit >= 0;
   const digest: SummaryDigest = {
     timeHM: ctx.current_time.slice(0, 5),
     timeHMS: ctx.current_time,
     regimeLabel: s1.nodeLabel,
     sentimentLabel: s1.marketSrc?.sentimentLabel ?? "该字段为空",
     activeDirection: s1.marketSrc?.activeDirection ?? "无",
-    // 仓位上限 = 当日执行上限（会话 1 按用户手册裁决的声明值，买链钳制用的就是它），缺位才退回盘面建议值
-    positionLimitPct: Number(gate.position_limit ?? 0) > 0 ? `${Number(gate.position_limit)}%` : s1.marketSrc ? `${s1.marketSrc.positionLimit}%` : "缺位",
+    positionLimitPct: declaredLimitOk ? `${declaredLimit}%` : s1.marketSrc ? `${s1.marketSrc.positionLimit}%` : "缺位",
     operations: ops.length > 0 ? ops : ["无操作"],
     holdingCount: positions.length,
   };

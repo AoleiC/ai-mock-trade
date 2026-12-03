@@ -8,7 +8,7 @@ import { attentionPath } from "./trace.ts";
 import { join } from "node:path";
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { assembleKit, reviewKitSpec } from "./kit.ts";
-import { runToolTextSession } from "./llm.ts";
+import { runToolTextSession, sessionStageFields } from "./llm.ts";
 import { RoundTrace, appendAttention, type StageRec } from "./trace.ts";
 import { initTranscript, appendTranscript } from "./transcript.ts";
 import { makeReadFileTool } from "../tools/fs.ts";
@@ -278,9 +278,7 @@ export async function runReviewRound(projectRoot: string, ctx: WatchCtx, opts: {
       id: "r1_review",
       status: okText ? "ok" : "degraded",
       wall_ms: r.ms,
-      tokens: r.tokens,
-      cached_tokens: r.cachedTokens ?? 0,
-      tool_calls: r.toolCalls,
+      ...sessionStageFields(r),
       ...(!okText ? { reason: `复盘会话失败（${r.error ?? "输出缺少复盘总结标记"}）——机械骨架兜底` } : {}),
     };
     trace.addStage(stage);

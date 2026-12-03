@@ -3,7 +3,7 @@
 //   position_limit 例外：盘面值仅建议输入，执行上限以 s1 按用户手册裁决的声明值为准，仅做 0~100 合法性校验与缺位回退）
 // 注意：open_allowed 的「节点 × 允许行为表」编译兜底是 Phase 3 内容（表须从文档编译，代码不得硬编码节点断言）
 import { assembleKit, verdictKitSpec } from "./kit.ts";
-import { runToolJsonSession } from "./llm.ts";
+import { runToolJsonSession, sessionStageFields } from "./llm.ts";
 import type { StageRec } from "./trace.ts";
 import { log } from "../log.ts";
 import { makeReadFileTool } from "../tools/fs.ts";
@@ -11,7 +11,7 @@ import { makeSdkTool } from "../tools/sdk.ts";
 import * as market from "../../../skills/mock/market.ts";
 
 // 会话 1 墙钟（单会话上限；轮级预算优先）
-const VERDICT_WALL_MS = 120_000;
+const VERDICT_WALL_MS = 180_000;
 
 // 注入块节标记（与 watch-context.ts 组装格式对齐）
 const POS_REVIEW_MARKER = "■ 持仓复核数据";
@@ -40,12 +40,12 @@ function verdictInstruction(): string {
 - \`node_channels\`：逐字抄写节点 JSON 的 \`channels\` 全部字段（a_open / a2_open / b_open / c_open / d_open / ef_open，布尔）与 \`forbidden_new_position\` / \`realize_only\`（禁止自行推演通道资格——云端节点与代码派生是唯一权威）
 - \`market_gate.sentiment_label\`：抄盘面分析 JSON 的 \`sentiment_analysis.sentiment_label\`
 - \`market_gate.alignment\`：抄盘面分析 JSON 的 \`final_analysis.sentiment_capital_alignment\`（五词：双强 / 普涨 / 胶着 / 逆势 / 双弱）
-- \`market_gate.position_limit\`：**当日执行仓位上限由你（用户侧判定会话）裁决声明**（0~100）——盘面分析 JSON 的 \`final_analysis.position_limit\` 只是**建议输入**，不是权威值。裁决依据 = 用户手册（心法仓位哲学 / 红线 / 战法档位）与当日节点：手册有明确口径时按手册声明（如用户要求永远满仓则声明 100）；无手册依据时采用盘面建议值，**禁止无依据即兴调档**。偏离盘面建议时必须在 \`open_reason\` 注明手册条文依据（代码只校验 0~100 合法性，不再覆写回盘面值）
+- \`market_gate.position_limit\`：**当日执行仓位上限由你（用户侧判定会话）裁决声明**（0~100；**0 为合法声明，语义 = 当日禁新开仓**——防守节点手册依据成立时声明 0，代码保留不回退）——盘面分析 JSON 的 \`final_analysis.position_limit\` 只是**建议输入**，不是权威值。裁决依据与查找顺序：①上方 kit 的当日战法册给出「当日执行上限」算式 / 数值的（如账户级 min 算式），**必须按算式声明**——这是手册明确口径，不得因其出自战法分册而当作"无依据"改用盘面建议值；②否则看心法仓位哲学 / 红线有无明确数值（如用户要求永远满仓则声明 100）；③前两者均无口径时采用盘面建议值；**禁止无依据即兴调档**。偏离盘面建议时必须在 \`open_reason\` 注明手册条文依据（代码只校验 0~100 合法性，不再覆写回盘面值）
 
 **语义字段（你的判断）：
 - \`market_gate.open_allowed\`：按当日通道资格（含豁免）× 当帧开仓触发（情绪标签 + 对齐）× 纪律预算 × **账户开仓空间**，判定**当前时点（本帧）是否允许新开仓**——逐轮重判，不是当日终身判决；账户开仓空间 = 注入块账户资金与持仓的机械事实判定：当前持仓市值已达盘面 \`position_limit\` 上限、或可用资金不足以手册最小试错档一笔（数值从手册读出）、或纪律预算硬闸命中（暴露 / 笔数 / 同方向额度尽）→ \`open_allowed=false\`（买链整段不启动，不烧选股 token）；\`open_reason\` 说明①当前卡在哪条②当日后续还有哪些待定开仓窗口及其放行条件（如通道 D 14:30~14:55、通道 C 尾盘段认证），确无待定窗口才写"当日再无开仓路径"；**理由写给人看**——禁内部术语（"尾盘段认证""佐证""节点许可"等一律译成人话），但必须带具体数字（分数 / 温度值 / 时间点）
 - \`buy_windows\`：按 kit 策略（战法 / 核心层的时段规则）给出**当日允许新开仓买入的时间窗口**，格式 \`[["09:30","11:30"],["13:00","15:00"]]\`——策略只允许尾盘买（如通道 D/E）就只给尾盘窗口；策略要求 10 点后可买就从 10 点起给；全天禁买给空数组 \`[]\`；策略无任何时段约束时给交易所连续竞价全时段。这是声明不是判断——逐字按策略时段规则填，下游代码用它拦截窗口外的拉池与下单
-- \`buy_directions\` / \`retreat_directions\`：当日可买方向与撤退方向（板块名沿用盘面分析命名，撤退方向是一票否决项）
+- \`buy_directions\` / \`retreat_directions\`：当日可买方向与撤退方向（板块名沿用盘面分析命名，撤退方向是一票否决项）。**可买方向必须从用户消息「活跃方向并集」（代码计算：盘面进攻方向 ∪ 题材分析进攻板块）中选取，禁止自行缩小或遗漏**；确需引入并集外方向时，仅限当日涨停数居全市场前三且 ≥2 只的直查证据成立，且必须在 \`open_reason\` 写明该方向与涨停数证据——代码会校验并剔除无证据的并集外方向
 - \`size_cap_pct\`：**单笔**仓位上限（占总资产 %）——通道降档后的封顶；无降档填 0（代码不额外封顶）。触发条件按战法册。降档**只封顶单笔仓位、不否决出手**
 - \`forbidden\`：当日禁项清单（大白话短句，如"连续降温禁新开仓"）
 
@@ -136,10 +136,10 @@ function reconcile(verdict: Record<string, unknown>, src: NodeSource, marketSrc:
     }
     gate.alignment = marketSrc.alignment;
     // position_limit：盘面值仅是建议输入，执行上限以 s1 按用户手册裁决的声明值为准（用户手册如"永远满仓"等明确口径优先）。
-    // 合法声明（0~100）一律保留——与盘面建议不同属合法偏离（须手册依据，由 s1 指令约束），仅日志留痕不覆写不记 degradation；
-    // 声明缺位 / 非法时才回退盘面建议值并记 degradation。
+    // 合法声明（0~100，0 = 当日禁新开仓）一律保留——与盘面建议不同属合法偏离（须手册依据，由 s1 指令约束），仅日志留痕不覆写不记 degradation；
+    // 声明缺位 / 非法（负数 / 超 100 / 非数值）时才回退盘面建议值并记 degradation。
     const pl = Number(gate.position_limit);
-    if (gate.position_limit !== undefined && Number.isFinite(pl) && pl > 0 && pl <= 100) {
+    if (gate.position_limit !== undefined && Number.isFinite(pl) && pl >= 0 && pl <= 100) {
       if (pl !== marketSrc.positionLimit) log("verdict", `position_limit 采用 s1 裁决值 ${pl}%（盘面建议 ${marketSrc.positionLimit}%，手册依据见 open_reason）`);
       gate.position_limit = pl;
     } else {
@@ -179,6 +179,7 @@ export interface MarketSource {
   temperatureLabel: string;
   overview: string;
   activeDirection: string;
+  activeDirections: string[]; // 活跃方向并集（代码计算：盘面进攻方向 ∪ 题材分析进攻板块——可买方向的权威候选集）
   retreatDirections: string[];
   actionAdvice: string;
   riskWarnings: string[];
@@ -192,10 +193,17 @@ export async function fetchMarketSource(): Promise<MarketSource | null> {
     const data = (env.data ?? null) as Record<string, unknown> | null;
     if (!data) return null;
     const final = (data.final_analysis ?? {}) as Record<string, unknown>;
+    const hot = (data.hot_rotation_analysis ?? {}) as Record<string, unknown>;
     const sentiment = (data.sentiment_analysis ?? {}) as Record<string, unknown>;
     const attacks = (final.attack_directions ?? []) as Array<Record<string, unknown>>;
     const retreats = (final.retreat_directions ?? []) as Array<Record<string, unknown>>;
+    const sectors = (hot.attack_sectors ?? []) as Array<Record<string, unknown>>;
     const pl = Number(final.position_limit);
+    // 活跃方向并集（2026-11-23 教训：会话口算并集逐帧摇摆——14:45 只放机器人、14:50 才补 PCB；下沉为代码计算）
+    const dirNames = attacks.map((r) => String(r.direction ?? "")).filter(Boolean);
+    const sectorNames = sectors.map((s) => String(s.sector ?? "")).filter(Boolean);
+    const union: string[] = [];
+    for (const d of [...dirNames, ...sectorNames]) if (!union.includes(d)) union.push(d);
     return {
       sentimentLabel: String(sentiment.sentiment_label ?? "该字段为空"),
       alignment: String(final.sentiment_capital_alignment ?? "该字段为空"),
@@ -204,6 +212,7 @@ export async function fetchMarketSource(): Promise<MarketSource | null> {
       temperatureLabel: String(data.temperature_label ?? ""),
       overview: String(final.market_overview ?? ""),
       activeDirection: attacks.length > 0 ? String(attacks[0]!.direction ?? "无") : "无",
+      activeDirections: union,
       retreatDirections: retreats.map((r) => String(r.direction ?? "")).filter(Boolean),
       actionAdvice: String(final.action_advice ?? ""),
       riskWarnings: ((final.risk_warnings ?? []) as unknown[]).map((w) => String(w)),
@@ -214,21 +223,69 @@ export async function fetchMarketSource(): Promise<MarketSource | null> {
   }
 }
 
-// 判定失败的防守兜底富结论（§7：解析失败按防守处理，禁开仓）
-function defensiveVerdict(tradeDate: string, time: string, src: NodeSource, reason: string): Record<string, unknown> {
+// 判定失败的防守兜底富结论（§7：解析失败按防守处理——本轮不买不卖，宁可不操作也不乱操作（卖链见 main.ts 同步跳过）；
+//   仓位上限不写 0 这种极端值：展示退回盘面建议值（仅展示，买链不启动），盘面也缺位才 0）
+function defensiveVerdict(tradeDate: string, time: string, src: NodeSource, reason: string, suggestedLimit: number | null): Record<string, unknown> {
+  const openReason = `本轮判定会话失败（${reason}），为防乱操作本轮不买不卖、等下一轮重新判定；${src.readFailed ? "市场节点读取也失败" : "市场节点读取正常"}，仓位上限暂按盘面建议值展示`;
   return {
     trade_date: tradeDate,
     time,
     market_node: src.node,
     node_channels: { ...src.channels },
-    market_gate: { sentiment_label: "该字段为空", alignment: "该字段为空", position_limit: 0, open_allowed: false, open_reason: reason },
+    market_gate: { sentiment_label: "该字段为空", alignment: "该字段为空", position_limit: suggestedLimit ?? 0, open_allowed: false, open_reason: openReason },
     size_cap_pct: 0,
     buy_directions: [],
     retreat_directions: [],
     holding_policies: [],
-    forbidden: ["判定会话失败，按防守处理：禁开仓"],
+    forbidden: ["判定会话失败，按防守处理：本轮不买不卖"],
     degradation: [`会话 1 解析失败（重试后仍败）：${reason}`],
   };
+}
+
+// 当日热度榜前 N（按涨停数；可买方向直查例外的机械校验源）
+async function fetchHotTop(limit: number): Promise<Array<{ name: string; zt: number }>> {
+  try {
+    const env = (await market.getHotSpotList("zt_count", "desc", limit)) as Record<string, unknown>;
+    if (env.code !== 200) return [];
+    return ((env.data ?? []) as Array<Record<string, unknown>>).map((r) => ({ name: String(r.name ?? ""), zt: Number(r.zt_count ?? 0) }));
+  } catch {
+    return [];
+  }
+}
+
+// 可买方向代码校验（2026-11-23 教训：s1 口算活跃方向并集逐帧摇摆——同日相邻两帧给出两个可买清单）：
+//   并集内 → 保留；并集外 → 仅当日涨停数居全市场前三且 ≥2 只、且裁决理由写明该方向（直查声明）时保留，否则剔除并记 degradation。
+//   并集缺位（盘面分析整体缺位）时跳过校验——降级场景不误杀。
+function validateBuyDirections(verdict: Record<string, unknown>, activeUnion: string[], hotTop3: Array<{ name: string; zt: number }>): number {
+  if (activeUnion.length === 0) return 0;
+  const rawBuy = (verdict.buy_directions ?? []) as unknown[];
+  const gate = (verdict.market_gate ?? {}) as Record<string, unknown>;
+  const openReason = String(gate.open_reason ?? "");
+  const degradation = (verdict.degradation as unknown[]) ?? (verdict.degradation = []);
+  const fuzzyIn = (d: string, list: string[]): boolean => list.some((a) => a === d || a.includes(d) || d.includes(a));
+  const kept: string[] = [];
+  let dropped = 0;
+  for (const item of rawBuy) {
+    const d = String(item ?? "").trim();
+    if (!d) continue;
+    if (fuzzyIn(d, activeUnion)) {
+      kept.push(d);
+      continue;
+    }
+    const direct = hotTop3.find((h) => h.name === d || h.name.includes(d) || d.includes(h.name));
+    if (direct && direct.zt >= 2 && openReason.includes(d)) {
+      kept.push(d);
+      continue;
+    }
+    dropped += 1;
+    degradation.push(`buy_directions 剔除并集外方向「${d}」（不在活跃方向并集${direct ? `（榜内涨停 ${direct.zt} 只但裁决理由未写明直查证据）` : "且无涨停数直查证据"}）——防可买清单逐帧摇摆`);
+  }
+  if (dropped > 0) {
+    verdict.buy_directions = kept;
+    verdict.degradation = degradation;
+    log("verdict", `可买方向校验剔除 ${dropped} 个并集外方向: ${rawBuy.map(String).filter((d) => !kept.includes(d)).join("、")}`);
+  }
+  return dropped;
 }
 
 // 会话 1 主流程：备料 → LLM 判定 → 传递字段对账 → 阶段记录
@@ -244,7 +301,7 @@ export async function runVerdictStage(
 
   if (opts.dry) {
     // 干跑：跳过 LLM，直接产出防守兜底富结论（全链 plumbing 验证用）
-    const verdict = defensiveVerdict(ctx.trade_date, ctx.current_time, src, "dry 模式未调用 LLM");
+    const verdict = defensiveVerdict(ctx.trade_date, ctx.current_time, src, "dry 模式未调用 LLM", marketSrc?.positionLimit ?? null);
     return {
       stage: { id: "s1_verdict", status: "degraded", reason: "dry 模式：LLM 未调用", wall_ms: Date.now() - startedAt, tokens: 0 },
       verdict,
@@ -259,6 +316,9 @@ export async function runVerdictStage(
     "",
     "【机械层注入块】",
     trimBlockForVerdict(ctx.block) || "（注入块缺位——按盘面/节点缺位的降级规则处理）",
+    "",
+    `【活跃方向并集（代码计算：盘面进攻方向 ∪ 题材分析进攻板块——buy_directions 必须从此选取；并集外方向须当日涨停数居前三且 ≥2 只的直查证据并在 open_reason 写明）】`,
+    marketSrc && marketSrc.activeDirections.length > 0 ? marketSrc.activeDirections.join("、") : "缺位（盘面分析缺位——按降级规则处理，此清单不生效）",
   ].join("\n");
 
   const result = await runToolJsonSession({
@@ -295,8 +355,7 @@ export async function runVerdictStage(
     id: "s1_verdict",
     status: "ok",
     wall_ms: result.ms,
-    tokens: result.tokens,
-    cached_tokens: result.cachedTokens ?? 0,
+    ...sessionStageFields(result),
     ...(kit.misses.length > 0 ? { kit_misses: kit.misses } : {}),
     ...(kit.changedFiles.length > 0 ? { kit_changed: kit.changedFiles } : {}),
   };
@@ -304,7 +363,7 @@ export async function runVerdictStage(
   if (!result.ok || !result.json) {
     stage.status = "degraded";
     stage.reason = result.error ?? "判定失败";
-    const verdict = defensiveVerdict(ctx.trade_date, ctx.current_time, src, result.error ?? "判定失败");
+    const verdict = defensiveVerdict(ctx.trade_date, ctx.current_time, src, result.error ?? "判定失败", marketSrc?.positionLimit ?? null);
     return { stage, verdict, marketSrc, nodeReadFailed: src.readFailed, nodeLabel: src.node || "该字段为空" };
   }
 
@@ -313,6 +372,10 @@ export async function runVerdictStage(
   verdict.time = ctx.current_time;
   const fixed = reconcile(verdict, src, marketSrc);
   if (fixed > 0) stage.reconcile_overrides = fixed;
+  // 可买方向代码校验（并集外须直查证据——防口算并集逐帧摇摆）
+  const hotTop3 = await fetchHotTop(3);
+  const droppedDirs = validateBuyDirections(verdict, marketSrc?.activeDirections ?? [], hotTop3);
+  if (droppedDirs > 0) stage.buy_dirs_dropped = droppedDirs;
   stage.output_brief = {
     market_node: verdict.market_node,
     open_allowed: ((verdict.market_gate ?? {}) as Record<string, unknown>).open_allowed,
