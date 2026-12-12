@@ -285,8 +285,9 @@ for (const r of [...rounds].sort((a, b) => String(a.round).localeCompare(String(
   const pooled = stageOf(r, "s3_pool")?.status === "ok";
   const verdicts = stageOf(r, "s4_verify")?.verdicts ?? [];
   const vetoed = verdicts.filter((v) => String(v).includes(":veto")).length;
+  const allVetoed = verdicts.length > 0 && vetoed === verdicts.length;
   const note = pooled
-    ? `${(r.candidates ?? []).length} 只 → 核验 ${verdicts.length} 只${vetoed ? " 全否" : ""}`
+    ? `${(r.candidates ?? []).length} 只 → 核验 ${verdicts.length} 只${allVetoed ? " 全否" : ""}`
     : oa === undefined
       ? "判定失败"
       : "";
