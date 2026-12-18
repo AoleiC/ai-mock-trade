@@ -173,7 +173,7 @@
 |------|------|----------|
 | 持仓分时（涨跌 + 主力）/ 板块归属 | 机械层「持仓复核数据」注入（兜底：`mock/cli.ts market.get_stock_minute_trendline <code>` / `get_stock_info <code>`） | 加速止盈复核（§3.3）；买入候选分时确认仍由 agent 自调 |
 | 板块热度榜（当日实时 / 历史日期） | `mock/cli.ts market.get_hot_spot_list --sort_by zt_count --limit 3`（实时，含 avg_zdf）/ `mock/cli.ts market.get_top_hot_spots --date <日期> --limit 3`（历史；**当日盘中返回空，当日判定必须用前者**） | 通道 D 连榜资格判定（策略 `40` §二C——接口直查，不依赖复盘产物）、[板块]连强终结判定、[板块]翻绿 / 红盘休整判定（avg_zdf） |
-| 个股板块归属 / 主营细分 | `mock/cli.ts market.get_stock_info <code>` | 撤退方向细分判定、套利资金面验证 |
+| 个股板块归属（`hot_categories`） | `mock/cli.ts market.get_stock_info <code>` | 撤退方向字面匹配判定、套利资金面验证 |
 | 买点形态确认 | `mock/cli.ts market.get_daily_k_data <code>`（**日 K 唯一接口**：K 线形态 / 均线 / 换手 / 逐日量价、衰竭画像累计涨幅全用此——近 5 日均量由逐日 `volume` 自算；CLI `--days` 默认 10、钳 5~15） | 突破 / 多头排列 / 多日量价 |
 | 选股（六池合并） | `mock/cli.ts market.get_strategy_trend_stocks 10/4/5` + `get_main_inflow_top` + `get_amount_top` + `get_hourly_hot_top` | **选股条件触发时**按需拉（六池全拉合并去重，异动 / 主力 / 成交额 / 热度榜来源补验趋势形态，策略选股筛选） |
 | 下单 / 撤单 / 当日委托查询 | `mock/cli.ts trading.buy/sell/cancel`（写操作，参数调用前校验）；当日委托查询常态消费「纪律预算·当日委托」注入清单，注入缺位才 `mock/cli.ts trading.get_orders` | 下单 / 撤单 / 委托状态核验 |
@@ -198,7 +198,7 @@
 
 ## 五、通用字段消费规则
 
-> 本章是 agent 消费盘面字段的**通用写法纪律**（不依赖具体战法）。策略特有的字段消费（撤退方向板块细分、套利资金面取数、加速止盈分时形态、开仓触发具体组合）在策略文件内，二者互补。
+> 本章是 agent 消费盘面字段的**通用写法纪律**（不依赖具体战法）。策略特有的字段消费（撤退方向 `hot_categories` 字面匹配、套利资金面取数、加速止盈分时形态、开仓触发具体组合）在策略文件内，二者互补。
 
 ### 5.1 五条硬纪律（写法红线）
 
@@ -219,7 +219,7 @@
    - **不**把方向名当白名单 / 选股硬门槛 / 仓位分档依据 / 方向优先级 —— 选股唯一来源是六池（趋势股接口 + 异动池（今日异动拉升 / 近期异动上涨）+ 资金 / 成交 / 热度榜），由趋势形态 + 买点 + 纪律自主判定
    - **属性标签不作方向主源**：业绩线 / 并购重组这类"为什么涨"的说明性标签不作为方向判定的独立命中；方向归属以个股产业题材（"属于谁"的标签）为准
    - **方向强度由盘面数据直查验证**：板块当日涨停数 ≥2 居全市场前 3 + 板块风向标（`key_stocks`，服务端查表填充）≥2 只当日 `zdf > 3%`——不依赖是否进入 attack 名单
-   - **撤退方向是盘面方向结论中唯一被硬消费的项**：`retreat_directions[].direction` 一票否决该方向个股（无论涨停多少、主力净流入多少、是否在 attack 名单居前 1）；同帧又攻又撤按撤退处理禁买；`retreat_directions[].stocks[].code` 是样本、**不**当白名单 —— 判定以板块归属 + 主营细分为准，名单漏列不代表脱离撤退方向（细分判定见策略）
+   - **撤退方向是盘面方向结论中唯一被硬消费的项**：`retreat_directions[].direction` 一票否决该方向个股（无论涨停多少、主力净流入多少、是否在 attack 名单居前 1）；同帧又攻又撤按撤退处理禁买；`retreat_directions[].stocks[].code` 是样本、**不**当白名单 —— 判定以 `hot_categories` 字面匹配为准（不看 `up_reason`、不做主营 / 产业链联想），名单漏列不代表脱离撤退方向（判定见策略 §0.2）
 
 4. **信号 ≠ 动作**
    - `vs_prev_analysis` 报告方向变化是**待评估的盘中信号**，**不**外推为"明日开盘第一时间减仓 / 清仓 / 加仓"等承诺式动作
@@ -419,7 +419,7 @@
 │   ├── scheduler.ts                  # 定时盯盘调度器（node src/scheduler.ts）
 │   ├── watch-context.ts              # 机械层前置（市场节点读取 / 五项必读拉取，调度器侧零 token）
 │   ├── tool.ts                       # 项目自更新工具（node src/tool.ts update skills）
-│   └── runtime/                      # 流水线 runtime（唯一引擎；classic 单会话路径已退役，调度器每轮 spawn）
+│   └── runtime/                      # 流水线 runtime（唯一引擎，调度器每轮 spawn）
 │       ├── ctx.ts / budget.ts / session.ts / log.ts
 │       ├── pipeline/                 # 流水线主体（watch：判定→卖链→买链→总结；review：事实装配→复盘会话→骨架兜底）
 │       │   ├── main.ts               # 唯一入口（node src/runtime/pipeline/main.ts --mode watch|review）
