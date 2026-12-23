@@ -292,6 +292,9 @@ export async function runReviewRound(projectRoot: string, ctx: WatchCtx, opts: {
     }
   }
 
+  // ── 控制台回显总结全文（stderr 随调度器镜像到终端与 run log；正文自带「复盘总结」标记，直接原样输出，与盯盘轮一致）
+  process.stderr.write(`${summary}\n\n`);
+
   // ── 上报（尽力而为，失败忽略不重试；演练模式不上报）
   if (!opts.rehearse) {
     try {

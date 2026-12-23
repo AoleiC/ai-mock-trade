@@ -76,7 +76,8 @@ export async function fetchAndEliminate(
   stats.after_elim = kept.length;
   stats.retreat_zero_hit = retreats.length > 0 && stats.dropped_retreat === 0;
   kept.sort((a, b) => b.mainAmountNum - a.mainAmountNum);
-  const cfgSummary = `池 ${cfg.pools.length} 个（${cfg.pools.map((p) => p.label ?? p.method).join("/")}）｜剔除：已涨停=${cfg.eliminate.already_limit_up ? "开" : "关"} 涨幅带=${band ? `${band.zdf_min}~${band.zdf_max}%` : "关"} 撤退方向=${cfg.eliminate.retreat_direction ? "开" : "关"}｜监管名单固定标记（⚠，禁买由核验终审）｜批大小 ${cfg.batch_size}｜批间并发 ${cfg.concurrency}`;
+  // 配置快照文案必须自解释（2026-12-22 复盘会话曾把「已涨停=开」误读成「已涨停标的不剔除」，产出假配置漂移发现）
+  const cfgSummary = `池 ${cfg.pools.length} 个（${cfg.pools.map((p) => p.label ?? p.method).join("/")}）｜已涨停标的${cfg.eliminate.already_limit_up ? "剔除（当日已涨停股不进候选池）" : "保留（已涨停股可进候选池）"}｜涨幅带 ${band ? `${band.zdf_min}~${band.zdf_max}%（区间外剔除）` : "不限（不按涨幅剔除）"}｜撤退方向个股${cfg.eliminate.retreat_direction ? "剔除（撤退方向股不进候选池）" : "保留"}｜监管名单固定标记（⚠，禁买由核验终审）｜批大小 ${cfg.batch_size}｜批间并发 ${cfg.concurrency}`;
   return { rows: kept, stats, cfgWarnings: warnings, cfgSummary };
 }
 

@@ -275,7 +275,7 @@ export async function getHotSpotRotation(days = 5, topN = 9): Promise<Record<str
 }
 
 // 获取最新一条盘中 LLM 盘面分析结果（agent 盘面分析的唯一权威源；data=None/status=failed 时按总纲退化流程）
-// 附带云端增强字段：market_node（短线主引擎实时节点，十词）、temperature_level（大盘五档）、
+// 附带云端增强字段：market_node（短线主引擎实时节点，云端十二词）、temperature_level（大盘五档）、
 // temperature_delta（当帧 − 前一交易日大盘收盘分值，机读参考、不进判定）
 export async function getIntradayAnalysis(): Promise<Record<string, unknown>> {
   return (await apiGet("/api/web/intraday_analysis")) as Record<string, unknown>;
@@ -297,8 +297,11 @@ function localHMS(): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
-// 冰点链 / 升温链节点词集合（云端十词子集，仅用于通道资格词映射，不做任何节点判定）
-const ICE_CHAIN = ["冰点", "连续冰点"];
+// 冰点链 / 升温链节点词集合（云端词表子集，仅用于通道资格词映射，不做任何节点判定；
+// 冰链按连冰天数细分：冰点=第1天 / 双冰=第2天 / 三冰=第3天 / 连续冰点=≥4天封顶）
+const ICE_CHAIN = ["冰点", "双冰", "三冰", "连续冰点"];
+// 双冰及以后节点组（a_open 的昨日锚条件——等价旧口径"昨日=连续冰点"，即昨日连冰 ≥2 天）
+const ICE_STREAK_2PLUS = ["双冰", "三冰", "连续冰点"];
 const UP_CHAIN = ["升温", "连续升温"];
 // 禁新开仓节点组（云端节点 × 操作映射：防守 / 只兑现语义）
 const NO_NEW_POSITION_NODES = ["降温", "连续降温", "高潮降温", "高潮", "连续高潮"];
@@ -316,8 +319,8 @@ export async function getMarketNodeSeries(days = 90): Promise<Record<string, unk
 //
 // 数据源：盘中帧 market_node（实时）+ 日级链昨日定格节点（分层锚）。
 // 通道资格映射（设计文档 §五，云端节点词零分值条件）：
-//   a_open  = 昨日=连续冰点 且 当帧 ∈ 冰点链（双冰背景仍冰，冰中低吸）
-//   a2_open = 昨日 ∈ 冰点链（首冰次日与双冰后通用的共振试错资格）
+//   a_open  = 昨日 ∈ 双冰及以后（双冰/三冰/连续冰点）且 当帧 ∈ 冰点链（双冰背景仍冰，冰中低吸）
+//   a2_open = 昨日 ∈ 冰点链（共振试错资格；双冰日限 14:00~14:55、三冰及以后全天段——时段细则在战法一）
 //   b_open  = 昨日=冰点 且非连续（首冰次日的尾盘低吸资格；当帧分流留给盘中两件套）
 //   c_open  = 当帧 ∈ 升温链（升温=轻仓先手 / 连续升温=主出手窗口，仓位分档见 40 §二A）
 //   d_open  = 当帧 ∈ 升温链 ∪ 冰点链 ∪ {冰点回暖}（节点许可窗口内的板块级机会）
@@ -379,7 +382,7 @@ export async function readMarketNode(): Promise<Record<string, unknown>> {
   const inIce = ICE_CHAIN.includes(effective);
   const inUp = UP_CHAIN.includes(effective);
   const channels = {
-    a_open: yesterdayNode === "连续冰点" && inIce,
+    a_open: yesterdayNode !== null && ICE_STREAK_2PLUS.includes(yesterdayNode) && inIce,
     a2_open: yesterdayInIce,
     b_open: yesterdayNode === "冰点",
     c_open: inUp,

@@ -199,7 +199,7 @@ mock/cli.ts market.get_strategy_trend_stocks 28            # 昨日涨停
 
 | 函数 | 用途 | 必填 |
 |------|------|------|
-| `get_intraday_analysis()` | 最新盘中 LLM 盘面分析（**agent 唯一权威源**，含 `position_limit` / `sentiment_label` / `action_advice` / `risk_warnings` 等完整 schema，见 `skills/mock/market.ts` `getIntradayAnalysis` docstring）。**云端增强字段**：`market_node`（短线主引擎实时节点，十词：冰点 / 连续冰点 / 冰点回暖 / 升温 / 连续升温 / 高潮 / 连续高潮 / 高潮降温 / 降温 / 连续降温——当日操作语义的唯一节点权威）、`temperature_level`（大盘五档：冰点 / 偏冷 / 常温 / 偏热 / 亢奋——当帧大盘条件的结构化来源，替代标签文本）、`temperature_delta`（当帧 − 昨收差值，机读参考、仅日志） | — |
+| `get_intraday_analysis()` | 最新盘中 LLM 盘面分析（**agent 唯一权威源**，含 `position_limit` / `sentiment_label` / `action_advice` / `risk_warnings` 等完整 schema，见 `skills/mock/market.ts` `getIntradayAnalysis` docstring）。**云端增强字段**：`market_node`（短线主引擎实时节点，十二词：冰点 / 双冰 / 三冰 / 连续冰点 / 冰点回暖 / 升温 / 连续升温 / 高潮 / 连续高潮 / 高潮降温 / 降温 / 连续降温——当日操作语义的唯一节点权威）、`temperature_level`（大盘五档：冰点 / 偏冷 / 常温 / 偏热 / 亢奋——当帧大盘条件的结构化来源，替代标签文本）、`temperature_delta`（当帧 − 昨收差值，机读参考、仅日志） | — |
 | `read_market_node()` | **市场节点读取 + 通道资格派生**（盘中每轮第 0 步；云端唯一权威、本地零判定零重放）：拉盘中帧实时节点 + 日级链昨日定格节点 → 无状态组合派生通道资格。返回 `effective_node`（生效节点）、`node_degraded`（当帧缺位降级标记）、`channels`（a_open / a2_open / b_open / c_open / d_open / ef_open——通道资格映射契约见 `memory/strategies/00-market-node.md`）、`forbidden_new_position` / `realize_only`（卖侧基调）、`temperature_level`、`yesterday_node` / `yesterday_score`。`code != 200`（502 防守信封）→ 当日按防守处理并记录，下轮自动重试 | — |
 | `get_market_node_series(days=90)` | 双链情绪节点结构化序列（日级 `sentiment_chain: [{date, score, node}]` + `market_chain: [{date, score, level, node, has_alert}]`，倒序；`today_included` 盘中 false / 盘后 true）——复盘叙述与节点链回看源。days 默认 90、CLI 钳 30~120 | — |
 

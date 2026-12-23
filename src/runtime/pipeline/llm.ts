@@ -102,28 +102,91 @@ function braceDepth(text: string): { depth: number; inStr: boolean } {
   return { depth, inStr };
 }
 
-// 确定性结构修复：只处理「缺闭合大括号」这一实测高频失败模式（长 open_reason 后漏关 market_gate）。
-//   两个变体的结果都必须解析成功且含全部顶层必需键才接受——防止"末尾补括号"把被吞进内层对象的
+// 错配右括号剔除（2026-12-21 实测高频病灶：长 open_reason 收尾把 market_gate 写成 }]——多打一个 ]）：
+//   字符串感知的括号栈扫描，] 遇到栈顶为 { 或栈空、} 遇到栈顶为 [ 即为错配右括号，剔除后仍须过
+//   JSON.parse + 必需键校验才采用；} 栈空不剔除（更可能是截断而非多余，交由缺括号修复变体处理）
+export function stripSpuriousClosers(text: string): { text: string; removed: number } {
+  let out = "";
+  let removed = 0;
+  let inStr = false;
+  let esc = false;
+  const stack: string[] = [];
+  for (const c of text) {
+    if (esc) {
+      esc = false;
+      out += c;
+      continue;
+    }
+    if (c === "\\") {
+      esc = true;
+      out += c;
+      continue;
+    }
+    if (c === "\"") {
+      inStr = !inStr;
+      out += c;
+      continue;
+    }
+    if (inStr) {
+      out += c;
+      continue;
+    }
+    if (c === "{" || c === "[") {
+      stack.push(c);
+      out += c;
+      continue;
+    }
+    if (c === "}" || c === "]") {
+      const top = stack[stack.length - 1];
+      const spurious = c === "]" ? top !== "[" : top === "[";
+      if (spurious) {
+        removed += 1;
+        continue;
+      }
+      if (stack.length > 0) stack.pop();
+      out += c;
+      continue;
+    }
+    out += c;
+  }
+  return { text: out, removed };
+}
+
+// 确定性结构修复：两类实测高频失败模式——①错配右括号（长 open_reason 收尾把 market_gate 写成 }]）；
+//   ②缺闭合大括号（截断 / 漏关内层对象，原修复能力）。两类病灶可叠加：先剔除错配右括号，再走补括号变体。
+//   所有变体的结果都必须解析成功且含全部顶层必需键才接受——防止机械修复把被吞进内层对象的
 //   顶层键留在错误作用域（如 size_cap_pct/buy_windows 落进 market_gate 里导致下游取值为 undefined）
-function repairJson(text: string, requiredKeys: string[]): { json: Record<string, unknown>; note: string } | null {
+export function repairJson(text: string, requiredKeys: string[]): { json: Record<string, unknown>; note: string } | null {
   const cleaned = text.replace(/```(?:json)?/g, "").trim();
   const start = cleaned.indexOf("{");
   const end = cleaned.lastIndexOf("}");
   if (start < 0 || end <= start) return null;
-  const core = cleaned.slice(start, end + 1); // 末个 } 之后的尾随杂质丢弃
-  const { depth, inStr } = braceDepth(core);
-  if (depth <= 0 || inStr) return null; // 括号平衡（失败另属引号等问题）或字符串未闭合——不可机械修复
   const accept = (obj: unknown): Record<string, unknown> | null =>
     obj && typeof obj === "object" && !Array.isArray(obj) && requiredKeys.every((k) => k in (obj as Record<string, unknown>)) ? (obj as Record<string, unknown>) : null;
+  // 病灶 ①：剔除错配右括号（末个 } 之后的尾随杂质随切片先行丢弃）
+  const stripped = stripSpuriousClosers(cleaned.slice(start, end + 1));
+  const core = stripped.text;
+  const notes: string[] = stripped.removed > 0 ? [`剔除 ${stripped.removed} 个错配右括号`] : [];
+  if (stripped.removed > 0) {
+    try {
+      const direct = accept(JSON.parse(core));
+      if (direct) return { json: direct, note: notes.join("；") };
+    } catch {
+      /* 剔除后仍解析失败——继续补括号变体 */
+    }
+  }
+  // 病灶 ②：缺闭合大括号
+  const { depth, inStr } = braceDepth(core);
+  if (depth <= 0 || inStr) return null; // 括号平衡（失败另属引号等问题）或字符串未闭合——不可机械修复
   // 变体 A：末尾追加 depth 个 }（截断在顶层字段之间 / 漏关最外层时作用域正确）
   try {
     const a = accept(JSON.parse(core + "}".repeat(depth)));
-    if (a) return { json: a, note: `末尾补 ${depth} 个 }` };
+    if (a) return { json: a, note: [...notes, `末尾补 ${depth} 个 }`].join("；") };
   } catch {
     /* 试下一变体 */
   }
   // 变体 B：在顶层必需键出现处前插 depth 个 }（内层对象漏闭合把后续顶层键吞进去的作用域修复）
-  //   插入点回退越过键名前的逗号（} 要落在逗号之前——保留逗号作外层成员分隔，否则产生尾随逗号 / 缺分隔符）
+  // 插入点回退越过键名前的逗号（} 要落在逗号之前——保留逗号作外层成员分隔，否则产生尾随逗号 / 缺分隔符）
   for (const k of requiredKeys) {
     const needle = `"${k}"`;
     for (let idx = core.indexOf(needle); idx > 0; idx = core.indexOf(needle, idx + 1)) {
@@ -132,7 +195,7 @@ function repairJson(text: string, requiredKeys: string[]): { json: Record<string
       if (core[ins - 1] === ",") ins--;
       try {
         const b = accept(JSON.parse(core.slice(0, ins) + "}".repeat(depth) + core.slice(ins)));
-        if (b) return { json: b, note: `"${k}" 前插入 ${depth} 个 }（作用域修复）` };
+        if (b) return { json: b, note: [...notes, `"${k}" 前插入 ${depth} 个 }（作用域修复）`].join("；") };
       } catch {
         /* 试下一候选位置 */
       }
@@ -166,6 +229,13 @@ function parseWithRepair(text: string, requiredKeys: string[], stageId: string):
     return { json: rep.json, repaired: true, parseError };
   }
   return { json: null, repaired: false, parseError };
+}
+
+// 强格式重试提示：含具体解析错误与全部必需顶层键清单（2026-12-21 实测病灶：模型输出漏写必需顶层字段，
+//   只提示括号配对救不回缺字段——键清单来自调用方 requiredKeys，缺省时不附清单）
+function retryHint(parseError: string | null, requiredKeys: string[] | undefined): string {
+  const keys = (requiredKeys ?? []).filter(Boolean);
+  return `上一次输出无法解析为 JSON 对象${parseError ? `（解析错误：${parseError}）` : ""}。重新输出：只输出一个完整的 JSON 对象，不要任何解释文字、不要 markdown 代码块围栏；逐个检查所有 { 和 } 都成对闭合、] 只能与 [ 配对出现、字符串值内不要出现未转义的双引号${keys.length > 0 ? `；顶层必须逐一包含以下全部字段（缺一不可）：${keys.join("、")}` : ""}。`;
 }
 
 // 服务端过载特征（429 / 529 / 负载较高）——多会话使过载发生率放大，须显式退避（§3.3）
@@ -299,12 +369,10 @@ async function attemptSession(opts: {
       let parsed = parseWithRepair(session.getLastAssistantText() ?? "", opts.requiredKeys ?? [], opts.stageId);
       let json = parsed.json;
       if (json === null && !wallFired) {
-        // 重试一次：更强格式提示（含具体解析错误，帮助模型定位结构问题）
+        // 重试一次：更强格式提示（含具体解析错误与必需键清单，帮助模型定位结构问题）
         retried = true;
         log("pipeline", `${opts.stageId} 输出无法解析为 JSON，强格式提示重试一次`);
-        await followUpGuarded(
-          `上一次输出无法解析为 JSON 对象${parsed.parseError ? `（解析错误：${parsed.parseError}）` : ""}。重新输出：只输出一个完整的 JSON 对象，不要任何解释文字、不要 markdown 代码块围栏；逐个检查所有 { 和 } 都成对闭合、字符串值内不要出现未转义的双引号。`,
-        );
+        await followUpGuarded(retryHint(parsed.parseError, opts.requiredKeys));
         parsed = parseWithRepair(session.getLastAssistantText() ?? "", opts.requiredKeys ?? [], opts.stageId);
         json = parsed.json;
       }
@@ -490,9 +558,7 @@ async function attemptToolSession(opts: {
       if (json === null && !wallFired) {
         retried = true;
         log("pipeline", `${opts.stageId} 输出无法解析为 JSON，强格式提示重试一次`);
-        await followUpGuarded(
-          `上一次输出无法解析为 JSON 对象${parsed.parseError ? `（解析错误：${parsed.parseError}）` : ""}。重新输出：只输出一个完整的 JSON 对象，不要任何解释文字、不要 markdown 代码块围栏；逐个检查所有 { 和 } 都成对闭合、字符串值内不要出现未转义的双引号。`,
-        );
+        await followUpGuarded(retryHint(parsed.parseError, opts.requiredKeys));
         parsed = parseWithRepair(session.getLastAssistantText() ?? "", opts.requiredKeys ?? [], opts.stageId);
         json = parsed.json;
       }

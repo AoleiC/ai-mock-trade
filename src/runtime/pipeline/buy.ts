@@ -22,7 +22,7 @@ import * as journal from "../../../skills/journal/journal.ts";
 // 各会话墙钟（单会话上限；轮级预算优先）
 const BATCH_WALL_MS = 60_000;
 const FINAL_SEL_WALL_MS = 60_000;
-// 核验 / 终裁整册注入手册（s4）与 read_file 按需读册（s5 dynamic-strategy ~85k 字符）的 prefill 预算加大
+// 核验 / 终裁整册注入手册（s4 / s5，含核心层）的 prefill 预算加大
 const VERIFY_WALL_MS = 240_000;
 const FINAL_RULE_WALL_MS = 120_000;
 // 每批出线上限 / 核验上限（§12 未决 4 定值，Phase 3 实测可调）；批大小已外置 engine-config.batch_size
@@ -723,7 +723,7 @@ export async function runBuyChain(
       `持仓明细（扣本轮已卖）：\n${positionsDetail}`,
     ].join("\n");
     const budgetFacts = extractBudgetSection(ctx.block);
-    // s5 · 有界工具会话：组合纪律在 dynamic-strategy.md（用户手册按需读取——整册过大不预注入）
+    // s5 · 有界工具会话：组合纪律已随 kit 整册预载（finalKitSpec：心法 + 核心层，原 read_file 读册往返是超时主因）
     const r = await runToolJsonSession({
       projectRoot,
       systemPrompt: `${assembleKit(projectRoot, "s5_execute", finalKitSpec()).text}\n\n---\n\n${finalRuleInstruction()}`,

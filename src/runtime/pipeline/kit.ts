@@ -100,36 +100,43 @@ export function assembleKit(projectRoot: string, stageId: string, spec: KitSpec)
 }
 
 // 节点词 → 当日战法册的稳定映射（映射关系与 00-market-node.md 路由表一致，代码只持映射不持规则）
-// 节点词为云端十词：冰点 / 连续冰点 / 冰点回暖 / 升温 / 连续升温 / 高潮 / 连续高潮 / 高潮降温 / 降温 / 连续降温
-export const NODE_BOOK: Record<string, string> = {
-  冰点: "memory/strategies/10-ice-point.md",
-  连续冰点: "memory/strategies/10-ice-point.md",
-  冰点回暖: "memory/strategies/40-retreat-defense.md", // 修复试探窗口（通道 E/F）细则在 40 §二E/§二F
-  升温: "memory/strategies/40-retreat-defense.md",
-  连续升温: "memory/strategies/40-retreat-defense.md",
-  高潮: "memory/strategies/20-main-uptrend.md",
-  连续高潮: "memory/strategies/20-main-uptrend.md",
-  高潮降温: "memory/strategies/30-high-oscillation.md",
-  降温: "memory/strategies/40-retreat-defense.md",
-  连续降温: "memory/strategies/40-retreat-defense.md",
+// 节点词为云端十二词：冰点 / 双冰 / 三冰 / 连续冰点 / 冰点回暖 / 升温 / 连续升温 / 高潮 / 连续高潮 / 高潮降温 / 降温 / 连续降温。
+// 冰链（冰点 / 双冰 / 三冰 / 连续冰点）为双册：10-ice-point 的通道 D/E/F 时段与额度细则在 40 分册（§二C/§二E/§二F）——
+//   2026-12-22 实测 s1/s4 每轮都自行 read_file 补读 40，预载省读册往返（对照 s5 修复先例）
+export const NODE_BOOK: Record<string, string[]> = {
+  冰点: ["memory/strategies/10-ice-point.md", "memory/strategies/40-retreat-defense.md"],
+  双冰: ["memory/strategies/10-ice-point.md", "memory/strategies/40-retreat-defense.md"],
+  三冰: ["memory/strategies/10-ice-point.md", "memory/strategies/40-retreat-defense.md"],
+  连续冰点: ["memory/strategies/10-ice-point.md", "memory/strategies/40-retreat-defense.md"],
+  冰点回暖: ["memory/strategies/40-retreat-defense.md"],
+  升温: ["memory/strategies/40-retreat-defense.md"],
+  连续升温: ["memory/strategies/40-retreat-defense.md"],
+  高潮: ["memory/strategies/20-main-uptrend.md"],
+  连续高潮: ["memory/strategies/20-main-uptrend.md"],
+  高潮降温: ["memory/strategies/30-high-oscillation.md"],
+  降温: ["memory/strategies/40-retreat-defense.md"],
+  连续降温: ["memory/strategies/40-retreat-defense.md"],
 };
 
 // 节点缺位 / 未知词的兜底册（防守语义，40 分册）
 export const DEFAULT_BOOK = "memory/strategies/40-retreat-defense.md";
 
-// 会话 1 · 节点判定 kit：字段纪律固定件 + 心法 / 节点契约 / 当日战法册整册（细分手册可 read_file 按需）
+// 会话 1 · 节点判定 kit：字段纪律固定件 + 心法 / 节点契约 / 核心层 / 当日战法册整册
+// （核心层预载：2026-12-21/22 实测 s1 每轮自行 read_file 补读 dynamic-strategy 整册——40/44、40/49 轮；
+//   仓位上限算式 / 分册路由 / 买入窗口时段都在核心层，读册往返 + 上下文膨胀是墙钟超时主因，对照 s5 修复先例）
 export function verdictKitSpec(node: string): KitSpec {
   return {
     fixed: [P_MARKET_FIELD_DISCIPLINE],
-    manuals: ["memory/trading-mindset.md", "memory/strategies/00-market-node.md", NODE_BOOK[node] ?? DEFAULT_BOOK],
+    manuals: ["memory/trading-mindset.md", "memory/strategies/00-market-node.md", "memory/dynamic-strategy.md", ...(NODE_BOOK[node] ?? [DEFAULT_BOOK])],
   };
 }
 
-// 会话 2 · 卖出纪律 kit：卖出程序固定件 + 心法 / 当日战法册整册（dynamic-strategy 止盈止损细则 read_file 按需）
+// 会话 2 · 卖出纪律 kit：卖出程序固定件 + 心法 / 核心层 / 当日战法册整册
+// （核心层预载：2026-12-22 实测 s2 每轮按提示词指令 read_file 补读 dynamic-strategy 止盈止损细则——同 s1 修复先例）
 export function sellKitSpec(node: string): KitSpec {
   return {
     fixed: [P_SELL],
-    manuals: ["memory/trading-mindset.md", NODE_BOOK[node] ?? DEFAULT_BOOK],
+    manuals: ["memory/trading-mindset.md", "memory/dynamic-strategy.md", ...(NODE_BOOK[node] ?? [DEFAULT_BOOK])],
   };
 }
 
@@ -147,7 +154,7 @@ export function finalSelectKitSpec(): KitSpec {
 export function verifyKitSpec(node: string): KitSpec {
   return {
     fixed: [P_VERIFY],
-    manuals: ["memory/trading-mindset.md", "memory/buy-playbook.md", "memory/dynamic-strategy.md", NODE_BOOK[node] ?? DEFAULT_BOOK],
+    manuals: ["memory/trading-mindset.md", "memory/buy-playbook.md", "memory/dynamic-strategy.md", ...(NODE_BOOK[node] ?? [DEFAULT_BOOK])],
   };
 }
 

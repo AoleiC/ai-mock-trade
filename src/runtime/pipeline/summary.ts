@@ -12,7 +12,7 @@ const SUMMARY_WALL_MS = 90_000;
 export interface SummaryDigest {
   timeHM: string; // HH:MM（摘要行时间 = 调度指令注入的当前时间）
   timeHMS: string; // HH:MM:SS（总结标记时间，同源）
-  regimeLabel: string; // 阶段字段 = 云端市场节点词（十词；读取失败写"该字段为空"）
+  regimeLabel: string; // 阶段字段 = 云端市场节点词（十二词；读取失败写"该字段为空"）
   sentimentLabel: string; // 情绪标签（盘面源值；缺位写"该字段为空"）
   activeDirection: string; // 活跃方向（盘面 attack_directions[0]）
   positionLimitPct: string; // 仓位上限（如 "20%"；缺位写"缺位"）

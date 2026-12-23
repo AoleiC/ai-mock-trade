@@ -10,12 +10,11 @@ import { appendAttention, type StageRec } from "./trace.ts";
 import { log, brief } from "../log.ts";
 import { lookupPositionOrigin, lookupBuyRecord } from "../../watch-context.ts";
 import { appendTranscript } from "./transcript.ts";
-import { makeReadFileTool } from "../tools/fs.ts";
 import { buildFactsBlockSafe, fetchTagSnapshots, renderTagSnapshot } from "./facts.ts";
 import * as market from "../../../skills/mock/market.ts";
 import * as trading from "../../../skills/mock/trading.ts";
 
-// 会话 2 墙钟（单会话上限；含 read_file 按需读取 dynamic-strategy ~85k 字符的 prefill 预算；轮级预算优先）
+// 会话 2 墙钟（单会话上限；核心层已整册预载进 kit，无读册往返；轮级预算优先）
 const SELL_WALL_MS = 120_000;
 // 限价偏离现价 >1% 时按现价重挂（执行机械修正：卖出向现价收敛只会更贴近可成交）
 const PRICE_REHANG_DEV = 0.01;
@@ -190,7 +189,7 @@ function renderHoldingBlock(h: HoldingBlock, idx: number): string {
   return lines.join("\n");
 }
 
-// 会话 2 的阶段指令（字段契约与判定顺序；程序知识与读册指引在 kit 固定件 P_SELL）
+// 会话 2 的阶段指令（字段契约与判定顺序；程序知识在 kit 固定件 P_SELL）
 function sellInstruction(): string {
   return `# 阶段任务（会话 2 · 卖出纪律）
 
@@ -198,10 +197,9 @@ function sellInstruction(): string {
 
 ## 判定顺序（每股）
 
-1. **读册（一次性，最先做）**：按上方固定知识指引 read_file memory/dynamic-strategy.md，读取止盈止损三层与加速止盈四信号的数值与细则——这是判定的唯一数值权威
-2. **政策核对**：若「持仓政策」中有该股的政策（如环境分层减仓豁免），先用分时 / 日 K 数据核对政策条件（如加速止盈四信号是否成立、止损是否触发）——豁免条件成立 → 按政策处理（如豁免首笔逢高减仓）；不成立 → 按正常纪律走
-3. **三层纪律**：环境层（盘面恶化 / 方向走弱 → 环境分层减仓）→ 方向层（持仓**全部题材标签**逐一核对当日撤退方向——数据块「板块归属与资金」给出全标签，命中任一撤退标签 → 减仓 / 清仓，撤退是红线；「持仓标签当帧状态」给出各标签涨停与主力实况，标签涨停消散或主力转为净流出纳入方向走弱评估——**不只看买入时记录的方向**，多题材股任一标签熄火都是卖出评估输入）→ 个股层（止损止盈阈值 + 加速止盈四信号）
-4. 数据缺项的持仓：跳过依赖缺失数据的条件，在 reason 注明缺了什么，其余条件照常判定
+1. **政策核对**：若「持仓政策」中有该股的政策（如环境分层减仓豁免），先用分时 / 日 K 数据核对政策条件（如加速止盈四信号是否成立、止损是否触发）——豁免条件成立 → 按政策处理（如豁免首笔逢高减仓）；不成立 → 按正常纪律走
+2. **三层纪律**：环境层（盘面恶化 / 方向走弱 → 环境分层减仓）→ 方向层（持仓**全部题材标签**逐一核对当日撤退方向——数据块「板块归属与资金」给出全标签，命中任一撤退标签 → 减仓 / 清仓，撤退是红线；「持仓标签当帧状态」给出各标签涨停与主力实况，标签涨停消散或主力转为净流出纳入方向走弱评估——**不只看买入时记录的方向**，多题材股任一标签熄火都是卖出评估输入）→ 个股层（止损止盈阈值 + 加速止盈四信号）
+3. 数据缺项的持仓：跳过依赖缺失数据的条件，在 reason 注明缺了什么，其余条件照常判定
 
 **卖出依据红线（reason 只许引用合法触发，违者即臆造判据）**：
 
@@ -403,7 +401,8 @@ export async function runSellStage(
     };
   }
 
-  // s2 · 有界工具会话：止盈止损细则在 dynamic-strategy.md（用户手册按需读取——整册过大不预注入）
+  // s2 · 有界工具会话：止盈止损细则已随 kit 整册预载（原 read_file 读册往返是超时主因，2026-12-22 修复；
+  //   12-21 实测 s2 读册 100% 是 dynamic-strategy——预载后 read_file 工具一并撤销，工具面归零）
   const result = await runToolJsonSession({
     projectRoot,
     systemPrompt: `${kit.text}\n\n---\n\n${sellInstruction()}`,
@@ -411,7 +410,7 @@ export async function runSellStage(
     wallMs: SELL_WALL_MS,
     stageId: "s2_sell",
     requiredKeys: ["decisions"],
-    tools: [makeReadFileTool(projectRoot, "watch", ctx.trade_date)],
+    tools: [],
     maxTurns: 4,
   });
   const baseStage: StageRec = { id: "s2_sell", status: "ok", wall_ms: Date.now() - startedAt, ...sessionStageFields(result) };

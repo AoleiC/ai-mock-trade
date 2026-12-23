@@ -36,7 +36,7 @@ function verdictInstruction(): string {
 ## 字段要求（三类，纪律不同）
 
 **传递字段（只许抄写，禁止推演改写）**：
-- \`market_node\`：逐字抄写注入块「市场节点」JSON 的 \`effective_node\` 节点词（云端十词：冰点 / 连续冰点 / 冰点回暖 / 升温 / 连续升温 / 高潮 / 连续高潮 / 高潮降温 / 降温 / 连续降温）
+- \`market_node\`：逐字抄写注入块「市场节点」JSON 的 \`effective_node\` 节点词（云端十二词：冰点 / 双冰 / 三冰 / 连续冰点 / 冰点回暖 / 升温 / 连续升温 / 高潮 / 连续高潮 / 高潮降温 / 降温 / 连续降温）
 - \`node_channels\`：逐字抄写节点 JSON 的 \`channels\` 全部字段（a_open / a2_open / b_open / c_open / d_open / ef_open，布尔）与 \`forbidden_new_position\` / \`realize_only\`（禁止自行推演通道资格——云端节点与代码派生是唯一权威）
 - \`market_gate.sentiment_label\`：抄盘面分析 JSON 的 \`sentiment_analysis.sentiment_label\`
 - \`market_gate.alignment\`：抄盘面分析 JSON 的 \`final_analysis.sentiment_capital_alignment\`（五词：双强 / 普涨 / 胶着 / 逆势 / 双弱）
@@ -58,7 +58,7 @@ function verdictInstruction(): string {
 
 ## 自主补数（可选，预喂为主）
 
-上方 kit 已预载心法 / 节点契约 / 当日战法册整册，注入块已含五项必读数据。仅当判定必需的证据缺位时，可用工具补数：\`read_file\` 读 memory/ 其它手册（如买入手册的仓位阶梯细则）；\`sdk_call\` 调只读行情接口与市场节点读取。轮次与墙钟有限——先看预喂内容再补数，禁止漫游式取数。
+上方 kit 已预载心法 / 节点契约 / 核心层 / 当日战法册整册，注入块已含五项必读数据。仅当判定必需的证据缺位时，可用工具补数：\`read_file\` 读 memory/ 其它手册（如买入手册的仓位阶梯细则）；\`sdk_call\` 调只读行情接口与市场节点读取。轮次与墙钟有限——先看预喂内容再补数，禁止漫游式取数。
 
 ## 输出格式
 
